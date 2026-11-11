@@ -23,7 +23,7 @@ export default function plugin(bb:BbPluginApi){
   const snapshot=current.snapshots.find(s=>s.id===snapshotId),item=snapshot?.items.find(i=>i.id===itemId);
   if(!item||item.kind!=='pr'||item.prState!=='open')throw Error('This PR is no longer open.');
   if(item.reviewState==='approved')return current;
-  await bb.sdk.threads.send({threadId,mode:'auto',input:[{type:'text',text:`Approved ${item.url?.match(/\/pull\/(\d+)/)?.[1] ? '#'+item.url.match(/\/pull\/(\d+)/)![1] : item.title}. Recheck head and CI, then merge.`,mentions:[]}]});
+  await bb.sdk.threads.send({threadId,mode:'auto',input:[{type:'text',text:`Approve ${item.url?.match(/\/pull\/(\d+)/)?.[1] ? '#'+item.url.match(/\/pull\/(\d+)/)![1] : item.title} for merge.`,mentions:[]}]});
   item.reviewState='approved';const next=storedSchema.parse({...current,revision:current.revision+1});await bb.storage.kv.set(`board:${threadId}`,next);bb.realtime.publish('changed',{threadId});return next;
  }),read:({threadId})=>read(threadId),publish:({threadId,expectedRevision,board})=>publish(threadId,expectedRevision,board),clear:({threadId,expectedRevision})=>clear(threadId,expectedRevision)});
  bb.agents.registerTool({name:'status_card_read',description:'Read this thread’s pinned status card and revision.',parameters:z.object({}).strict(),execute:async(_,ctx)=>JSON.stringify(await read(ctx.threadId))});

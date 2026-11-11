@@ -59,6 +59,6 @@ it('delegates Details to the native panel without replacing card rows',()=>{
 it('offers one Approve action for PRs and hides it once approved',()=>{
  const snapshot={...board.snapshots[4],mode:'live' as const,items:board.snapshots[4].items.filter(i=>i.id==='trainer-pr-467').map(i=>({...i,reviewState:'pending' as const}))};
  const onAction=vi.fn();const props={board:{revision:1,snapshots:[snapshot]},storageKey:'approve-test',onAction,onThread:()=>{}};
- const {rerender}=render(<StatusView {...props}/>);fireEvent.click(screen.getByRole('button',{name:'Approve'}));expect(onAction).toHaveBeenCalledWith(expect.stringContaining('then merge'));expect(screen.getByRole('button',{name:'Approve'})).toBeTruthy();expect(screen.queryByRole('button',{name:'Merge'})).toBeNull();
+ const {rerender}=render(<StatusView {...props}/>);fireEvent.click(screen.getByRole('button',{name:'Approve'}));expect(onAction).toHaveBeenCalledWith('Approve #467 for merge.');expect(screen.getByRole('button',{name:'Approve'})).toBeTruthy();expect(screen.queryByRole('button',{name:'Merge'})).toBeNull();
  rerender(<StatusView {...props} board={{revision:2,snapshots:[{...snapshot,items:snapshot.items.map(i=>({...i,reviewState:'approved' as const}))}]}}/>);expect(screen.queryByRole('button',{name:'Approve'})).toBeNull();
 });
