@@ -22,7 +22,7 @@ it('approval posts to the current chat, persists once and never targets the owne
   const threadId='thr_abc123';await harness.behavior.callRpc('publish',{threadId,expectedRevision:0,board:{snapshots:examples}});
   const args={threadId,expectedRevision:1,snapshotId:'outage',itemId:'trainer-pr-467'};
   const next=await harness.behavior.callRpc('approve',args);expect(next).toMatchObject({revision:2});expect(send).toHaveBeenCalledWith(expect.objectContaining({threadId}));
-  expect(JSON.stringify(send.mock.calls)).toContain('not authorization to merge');
+  expect(send.mock.calls[0][0].input[0].text).toBe('Approved #467.');
   await harness.behavior.callRpc('approve',{...args,expectedRevision:2});expect(send).toHaveBeenCalledOnce();
  }finally{await harness.lifecycle.dispose()}
 });
