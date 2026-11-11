@@ -2,8 +2,9 @@
 
 Agent-maintained work lanes above a BB thread's composer: tasks, PRs, run links,
 spend and decisions. Decision details open the native right-side panel. Tasks
-link to their owning chat. Live actions draft requests; they never merge or send
-a message automatically. Historical examples simulate choices.
+link to their owning chat. Approve records human approval and posts it to the current chat, without merging
+or submitting a GitHub review. Other live actions draft requests. Historical
+examples simulate other choices; Approve remains an explicit real action.
 
 Each plugin in this repository owns its package manifest and committed npm
 lockfile. Install development dependencies with `npm ci`, then run:

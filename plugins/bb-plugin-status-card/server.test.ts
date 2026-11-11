@@ -1,4 +1,4 @@
-import {it,expect} from 'vitest';
+import {it,expect,vi} from 'vitest';
 import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
 import plugin from './server';
 import examples from './examples.json';
@@ -13,5 +13,16 @@ it('persists per-thread cards, broadcasts updates, rejects stale writers and iso
   expect(await harness.behavior.callRpc('read',{threadId:a})).toMatchObject({revision:1});
   await expect(harness.behavior.callRpc('clear',{threadId:a,expectedRevision:0})).rejects.toThrow(/changed/);
   await harness.behavior.callRpc('clear',{threadId:a,expectedRevision:1});expect(await harness.behavior.callRpc('read',{threadId:a})).toBeNull();
+ }finally{await harness.lifecycle.dispose()}
+});
+
+it('approval posts to the current chat, persists once and never targets the owner chat',async()=>{
+ const {bb,harness}=createFakePluginHost({pluginId:'status-card'});const send=vi.fn().mockResolvedValue({});harness.sdk.stub('threads.send',send);plugin(bb);
+ try{
+  const threadId='thr_abc123';await harness.behavior.callRpc('publish',{threadId,expectedRevision:0,board:{snapshots:examples}});
+  const args={threadId,expectedRevision:1,snapshotId:'outage',itemId:'trainer-pr-467'};
+  const next=await harness.behavior.callRpc('approve',args);expect(next).toMatchObject({revision:2});expect(send).toHaveBeenCalledWith(expect.objectContaining({threadId}));
+  expect(JSON.stringify(send.mock.calls)).toContain('not authorization to merge');
+  await harness.behavior.callRpc('approve',{...args,expectedRevision:2});expect(send).toHaveBeenCalledOnce();
  }finally{await harness.lifecycle.dispose()}
 });

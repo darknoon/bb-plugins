@@ -6,6 +6,7 @@ const threadId=z.string().regex(/^thr_[a-z0-9]+$/);
 export const rpcContract=defineRpcContract({
  read:{input:z.object({threadId}).strict(),output:storedSchema.nullable()},
  publish:{input:z.object({threadId,expectedRevision:z.number().int().nonnegative(),board:boardSchema}).strict(),output:storedSchema},
+ approve:{input:z.object({threadId,expectedRevision:z.number().int().nonnegative(),snapshotId:z.string(),itemId:z.string()}).strict(),output:storedSchema},
  clear:{input:z.object({threadId,expectedRevision:z.number().int().nonnegative()}).strict(),output:z.object({cleared:z.boolean()})},
 });
 export default function plugin(bb:BbPluginApi){
@@ -17,7 +18,14 @@ export default function plugin(bb:BbPluginApi){
   const next=storedSchema.parse({...board,revision:expected+1});await bb.storage.kv.set(`board:${id}`,next);bb.realtime.publish('changed',{threadId:id});return next;
  })}
  async function clear(id:string,expected:number){return serial(async()=>{const current=await read(id);if((current?.revision??0)!==expected)throw new Error('Status card changed; read it again before clearing.');await bb.storage.kv.delete(`board:${id}`);bb.realtime.publish('changed',{threadId:id});return {cleared:!!current}})}
- bb.rpc.register(rpcContract,{read:({threadId})=>read(threadId),publish:({threadId,expectedRevision,board})=>publish(threadId,expectedRevision,board),clear:({threadId,expectedRevision})=>clear(threadId,expectedRevision)});
+ bb.rpc.register(rpcContract,{approve:({threadId,expectedRevision,snapshotId,itemId})=>serial(async()=>{
+  const current=await read(threadId);if(!current||current.revision!==expectedRevision)throw Error('Card changed; try again.');
+  const snapshot=current.snapshots.find(s=>s.id===snapshotId),item=snapshot?.items.find(i=>i.id===itemId);
+  if(!item||item.kind!=='pr'||item.prState!=='open')throw Error('This PR is no longer open.');
+  if(item.reviewState==='approved')return current;
+  await bb.sdk.threads.send({threadId,mode:'auto',input:[{type:'text',text:`I approve ${item.title} (${item.url}). Record my approval for the revision described by this card's evidence (${item.evidence.at}). Check the current head for changes before relying on it. This is not authorization to merge and is not a submitted GitHub review.`,mentions:[]}]});
+  item.reviewState='approved';const next=storedSchema.parse({...current,revision:current.revision+1});await bb.storage.kv.set(`board:${threadId}`,next);bb.realtime.publish('changed',{threadId});return next;
+ }),read:({threadId})=>read(threadId),publish:({threadId,expectedRevision,board})=>publish(threadId,expectedRevision,board),clear:({threadId,expectedRevision})=>clear(threadId,expectedRevision)});
  bb.agents.registerTool({name:'status_card_read',description:'Read this thread’s pinned status card and revision.',parameters:z.object({}).strict(),execute:async(_,ctx)=>JSON.stringify(await read(ctx.threadId))});
  bb.agents.registerTool({name:'status_card_publish',description:'Pin or update this thread’s evidence-backed work lanes, tasks, PR lifecycle and decisions above the composer. Read first and supply the current revision; retain unfinished work.',parameters:z.object({expectedRevision:z.number().int().nonnegative(),snapshot:snapshotSchema}).strict(),execute:async({expectedRevision,snapshot},ctx)=>{const result=await publish(ctx.threadId,expectedRevision,{snapshots:[snapshot]});return JSON.stringify({revision:result.revision,items:snapshot.items.length,decisions:snapshot.decisions.length})}});
  bb.agents.registerTool({name:'status_card_clear',description:'Remove this thread’s pinned status card only when no useful work remains or the user asks to hide it.',parameters:z.object({expectedRevision:z.number().int().nonnegative()}).strict(),execute:async({expectedRevision},ctx)=>JSON.stringify(await clear(ctx.threadId,expectedRevision))});

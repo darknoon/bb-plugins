@@ -12,4 +12,4 @@ Decisions need concise context and explicit options; More info is automatic. Nor
 
 Show the three most useful items per lane. Retire stale completed work. Spend uses metric amounts and a lane summary. `status_card_clear` removes the card.
 
-PR `reviewState`: pending, approved, or changes_requested. Pending review shows Approve separately from Merge; approval drafts a request and never implies merge. Once pinned, do not repeat the card’s status in replies.
+PR `reviewState`: pending, approved, or changes_requested. Pending review shows Approve separately from Merge; Approve records human approval and posts the approval in this chat, without merging or submitting a GitHub review. Once pinned, do not repeat the card’s status in replies.
