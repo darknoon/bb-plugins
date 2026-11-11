@@ -10,7 +10,7 @@ export const itemSchema = z.object({
   state:z.enum(['active','queued','waiting','review','done','blocked']),
   owner:z.object({threadId,name:z.string().min(1).max(40)}).strict(),
   evidence:evidenceSchema, url:url.optional(), ci:z.enum(['passed','queued','running','failed']).optional(),
-  prState:z.enum(['open','merged','closed']).optional(), deployment:z.enum(['queued','deploying','live','failed']).optional(),
+  prState:z.enum(['open','merged','closed']).optional(), reviewState:z.enum(['pending','approved','changes_requested']).optional(), deployment:z.enum(['queued','deploying','live','failed']).optional(),
   action:actionSchema.optional(), amount:z.number().finite().nonnegative().optional(), currency:z.string().regex(/^[A-Z]{3}$/).optional(),
 }).strict().superRefine((v,ctx)=>{
  if(v.kind==='metric'&&v.amount===undefined)ctx.addIssue({code:'custom',message:'Metrics need an amount'});
@@ -41,5 +41,6 @@ export type Decision=z.infer<typeof decisionSchema>;
 export type Board=z.infer<typeof boardSchema>;
 export type Stored=z.infer<typeof storedSchema>;
 export type Layout='lanes'|'parallel'|'agents';
-export const needsAttention=(snapshot:Snapshot,lane:string)=>snapshot.decisions.filter(d=>d.lane===lane).length+snapshot.items.filter(i=>i.lane===lane&&i.action).length;
+export const needsApproval=(item:Item)=>item.kind==='pr'&&item.prState==='open'&&(item.reviewState==='pending'||(!item.reviewState&&item.state==='review'));
+export const needsAttention=(snapshot:Snapshot,lane:string)=>snapshot.decisions.filter(d=>d.lane===lane).length+snapshot.items.filter(i=>i.lane===lane&&(i.action||needsApproval(i))).length;
 export function laneState(snapshot:Snapshot,lane:string){const items=snapshot.items.filter(i=>i.lane===lane);return items.some(i=>i.state==='blocked')?'blocked':items.some(i=>i.state==='active')?'active':items.some(i=>['queued','waiting','review'].includes(i.state))?'waiting':items.length?'done':'unknown'}

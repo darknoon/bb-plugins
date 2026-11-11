@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { laneState, needsAttention, type Stored, type Snapshot, type Item, type Decision, type Layout } from './model';
+import { laneState, needsAttention, needsApproval, type Stored, type Snapshot, type Item, type Decision, type Layout } from './model';
 import './style.css';
 export const layouts: {id:Layout;label:string;description:string}[]=[
  {id:'lanes',label:'Focus',description:'One lane at a time, with full work titles and actions.'},
@@ -34,7 +34,7 @@ export function StatusView({designControls=false,board,storageKey,onAction,onThr
  function itemRow(item:Item){if(item.kind==='metric')return <div className="sc-row sc-metric" key={item.id}><span className="sc-title">{item.url?link(item.url,item.title):item.title}</span><span className="sc-metric-value">{money(item.amount!,item.currency)}{item.activity?<span className="sc-activity"> {item.activity}</span>:null}</span>{item.url?link(item.url,'View',`View ${item.title}`,'sc-action'):null}</div>;return <div className={`sc-row ${item.state==='done'?'sc-done':''}`} key={item.id}>
   {status(item)}<span className="sc-title" title={item.title}>{item.url?link(item.url,item.title):item.title}</span>
   {item.prState==='merged'?<span className="sc-activity">Merged{item.deployment?` · ${item.deployment==='queued'?'deploy queued':item.deployment}`:''}</span>:item.activity&&!(item.kind!=='pr'&&item.state==='active')?<span className="sc-activity" title={`${item.owner.name}: ${item.activity}`}>{item.activity}</span>:null}
-  {item.kind==='task'?<span className="sc-chat-pill">{renderChat?renderChat(item.owner):<button className="sc-chat-fallback" title={`Open ${item.owner.name} chat`} onClick={()=>onThread(item.owner.threadId)}>{item.owner.name}</button>}</span>:item.kind==='run'&&item.url?link(item.url,'View',`View ${item.title}`,'sc-action'):null}{item.action?<button className="sc-action" onClick={()=>choose(item.action!)}>{item.action.label}</button>:null}
+  {item.kind==='task'?<span className="sc-chat-pill">{renderChat?renderChat(item.owner):<button className="sc-chat-fallback" title={`Open ${item.owner.name} chat`} onClick={()=>onThread(item.owner.threadId)}>{item.owner.name}</button>}</span>:item.kind==='run'&&item.url?link(item.url,'View',`View ${item.title}`,'sc-action'):null}{needsApproval(item)&&item.action?.label!=='Approve'?<button className="sc-action" onClick={()=>choose({label:'Approve',prompt:`I approve ${item.title} (${item.url}). Record my approval for the current PR revision; do not merge it yet.`})}>Approve</button>:null}{item.action?<button className="sc-action" onClick={()=>choose(item.action!)}>{item.action.label}</button>:null}
  </div>}
  const laneItems=sorted(sample.items.filter(i=>i.lane===lane));
  const groups=layout==='parallel'?sample.lanes.map(l=>({key:l.id,name:l.name,items:sorted(sample.items.filter(i=>i.lane===l.id))})).filter(g=>g.items.length):Array.from(new Set(sample.items.map(i=>i.owner.threadId))).map(id=>({key:id,name:sample.items.find(i=>i.owner.threadId===id)!.owner.name,items:sorted(sample.items.filter(i=>i.owner.threadId===id))}));

@@ -56,3 +56,9 @@ it('delegates Details to the native panel without replacing card rows',()=>{
  fireEvent.click(screen.getByRole('tab',{name:/Judge:/}));fireEvent.click(screen.getByRole('button',{name:'Details'}));
  expect(onDetails).toHaveBeenCalledOnce();expect(screen.getByRole('button',{name:'Merge'})).toBeTruthy();expect(screen.queryByRole('button',{name:'Back'})).toBeNull();
 });
+it('offers Approve for pending PRs, drafts approval without merging, and hides it once approved',()=>{
+ const snapshot={...board.snapshots[4],mode:'live' as const,items:board.snapshots[4].items.filter(i=>i.id==='trainer-pr-467').map(i=>({...i,reviewState:'pending' as const}))};
+ const onAction=vi.fn();const props={board:{revision:1,snapshots:[snapshot]},storageKey:'approve-test',onAction,onThread:()=>{}};
+ const {rerender}=render(<StatusView {...props}/>);fireEvent.click(screen.getByRole('button',{name:'Approve'}));expect(onAction).toHaveBeenCalledWith(expect.stringContaining('do not merge it yet'));expect(screen.getByRole('button',{name:'Merge'})).toBeTruthy();
+ rerender(<StatusView {...props} board={{revision:2,snapshots:[{...snapshot,items:snapshot.items.map(i=>({...i,reviewState:'approved' as const}))}]}}/>);expect(screen.queryByRole('button',{name:'Approve'})).toBeNull();
+});
