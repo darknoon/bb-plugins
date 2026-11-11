@@ -18,7 +18,7 @@ export const itemSchema = z.object({
  if(v.kind!=='pr'&&v.prState)ctx.addIssue({code:'custom',message:'Only PRs have a PR state'});
  if(v.prState&&v.prState!=='open'&&v.action?.label==='Merge')ctx.addIssue({code:'custom',message:'A merged or closed PR cannot offer Merge'});
 });
-export const decisionSchema = z.object({id,lane:id,question:text,priority:z.enum(['normal','important','urgent']).optional(),context:z.string().max(300).optional(),options:z.array(actionSchema).min(1).max(3),evidence:evidenceSchema}).strict();
+export const decisionSchema = z.object({id,lane:id,question:text,priority:z.enum(['normal','important','urgent']).optional(),context:z.string().max(2000).optional(),options:z.array(actionSchema).min(1).max(3),evidence:evidenceSchema}).strict();
 export const snapshotSchema = z.object({id,title:text,asOf:z.string().datetime({offset:true}),mode:z.enum(['historical','live']),sourceThreadId:threadId,
  lanes:z.array(z.object({id,name:z.string().min(1).max(24),summary:z.object({amount:z.number().finite().nonnegative(),currency:z.string().regex(/^[A-Z]{3}$/).default('USD')}).strict().optional()}).strict()).min(1).max(8),
  items:z.array(itemSchema).max(80),decisions:z.array(decisionSchema).max(16),

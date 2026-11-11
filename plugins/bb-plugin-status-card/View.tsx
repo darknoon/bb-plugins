@@ -48,7 +48,7 @@ export function StatusView({designControls=false,board,storageKey,onAction,onThr
  const detail=decisions.find(d=>d.id===detailId);
  const workers=new Set(sample.items.filter(i=>i.state==='active').map(i=>i.owner.threadId)).size;
  const totalWorkers=new Set(sample.items.map(i=>i.owner.threadId)).size;
- function moreInfo(d:Decision){choose({label:'More info',prompt:`I need more information before deciding: ${d.question}. Explain the options, recommendation, and consequences.`})}
+ function moreInfo(d:Decision){choose({label:'More info',prompt:`I need more information before deciding: ${d.question}. Update this decision’s side-panel context with the options, recommendation, and consequences. Keep the chat reply to a short confirmation.`})}
  function decisionRow(d:Decision){return <div className="sc-row sc-decision-row" key={`decision-${d.id}`}><span className="sc-decision-mark" aria-label="Decision">?</span><span className="sc-title">{d.question}</span><button className="sc-action" onClick={()=>onDetails?onDetails(d,sample):setDetailId(d.id)}>Details</button></div>}
  function decisionDetails(d:Decision){return <div className="sc-detail" aria-label="Decision context"><div className="sc-detail-heading"><button className="sc-action" onClick={()=>setDetailId(null)}>Back</button><span className="sc-title" title={d.question}>{d.question}</span></div><p title={d.context||d.evidence.quote}>{d.context||d.evidence.quote}</p><div className="sc-options">{d.options.map(o=><button key={o.label} onClick={()=>choose(o)}>{o.label}</button>)}<button onClick={()=>moreInfo(d)}>More info</button><button onClick={()=>onThread(d.evidence.threadId)}>Source</button></div></div>}
 

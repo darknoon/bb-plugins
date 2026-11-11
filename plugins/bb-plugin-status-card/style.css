@@ -13,3 +13,5 @@
 .sc-chat-pill{flex:0 1 auto;max-width:38%;min-width:0;overflow:hidden;white-space:nowrap}.sc-chat-mention{font:inherit!important;line-height:inherit!important}.sc-chat-mention p{margin:0!important}.sc-chat-fallback{border-radius:999px!important;background:var(--accent)!important;padding:2px 8px!important}.sc-chat-pill a:hover{text-decoration:none}
 
 .sc-status.important{background:#eab308;color:#332900}.sc-status.urgent{background:var(--destructive);color:var(--background)}
+
+.sc-decision-panel p{white-space:pre-line}
