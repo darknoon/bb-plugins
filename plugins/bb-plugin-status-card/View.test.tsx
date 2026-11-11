@@ -9,11 +9,11 @@ afterEach(()=>{cleanup();localStorage.clear()});
 function mount(){const onAction=vi.fn();const result=render(<StatusView designControls board={board} storageKey="test" onAction={onAction} onThread={()=>{}}/>);return {...result,onAction}}
 it('shows distinct agent ownership and numeric attention, without pretending tasks are agents',()=>{
  mount();expect(screen.queryByText(/working \/.*agents/)).toBeNull();fireEvent.click(screen.getByText('By agent'));expect(screen.getByRole('tabpanel').children).toHaveLength(2);
- fireEvent.change(screen.getByRole('combobox'),{target:{value:'outage'}});const judge=screen.getByRole('tab',{name:/Judge:/});expect(judge.textContent).toContain('2');fireEvent.click(judge);expect(screen.getByRole('button',{name:'Merge'})).toBeTruthy();fireEvent.click(screen.getByRole('button',{name:'Details'}));expect(screen.getByRole('button',{name:'More info'})).toBeTruthy();expect(screen.queryByText('Wait')).toBeNull();
+ fireEvent.change(screen.getByRole('combobox'),{target:{value:'outage'}});const judge=screen.getByRole('tab',{name:/Judge:/});expect(judge.textContent).toContain('2');fireEvent.click(judge);expect(screen.getByRole('button',{name:'Approve'})).toBeTruthy();fireEvent.click(screen.getByRole('button',{name:'Details'}));expect(screen.getByRole('button',{name:'More info'})).toBeTruthy();expect(screen.queryByText('Wait')).toBeNull();
 });
-it('historical Merge is a simulation, live Merge only drafts a request and does not remove the row',()=>{
- const {onAction,rerender}=mount();fireEvent.change(screen.getByRole('combobox'),{target:{value:'outage'}});fireEvent.click(screen.getByRole('tab',{name:/Judge:/}));fireEvent.click(screen.getByRole('button',{name:'Merge'}));expect(onAction).not.toHaveBeenCalled();expect(screen.getByText(/Preview choice: Merge/)).toBeTruthy();
- const live={...board,snapshots:[{...board.snapshots[4],mode:'live' as const}]};rerender(<StatusView designControls board={live} storageKey="test" onAction={onAction} onThread={()=>{}}/>);fireEvent.click(screen.getByRole('button',{name:'Merge'}));expect(onAction).toHaveBeenCalledOnce();expect(screen.getByText('#459 · Recalibration usage')).toBeTruthy();
+it('standalone historical actions simulate; live fallback drafts a merge request',()=>{
+ const {onAction,rerender}=mount();fireEvent.change(screen.getByRole('combobox'),{target:{value:'outage'}});fireEvent.click(screen.getByRole('tab',{name:/Judge:/}));fireEvent.click(screen.getByRole('button',{name:'Approve'}));expect(onAction).not.toHaveBeenCalled();expect(screen.getByText(/Preview choice: Approve/)).toBeTruthy();
+ const live={...board,snapshots:[{...board.snapshots[4],mode:'live' as const}]};rerender(<StatusView designControls board={live} storageKey="test" onAction={onAction} onThread={()=>{}}/>);fireEvent.click(screen.getByRole('button',{name:'Approve'}));expect(onAction).toHaveBeenCalledOnce();expect(screen.getByText('#459 · Recalibration usage')).toBeTruthy();
 });
 it('persists internal layout and sample without exposing evidence controls',()=>{
  const view=mount();fireEvent.change(screen.getByRole('combobox'),{target:{value:'outage'}});fireEvent.click(screen.getByText('By agent'));view.unmount();mount();expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('outage');expect(screen.getByRole('button',{name:'By agent'}).getAttribute('aria-pressed')).toBe('true');
@@ -42,7 +42,7 @@ it('decisions share the normal list and context replaces its fixed work area',()
  const {container}=mount();fireEvent.change(screen.getByRole('combobox'),{target:{value:'outage'}});fireEvent.click(screen.getByRole('tab',{name:/Judge:/}));
  const work=screen.getByRole('tabpanel');expect(work.querySelector('.sc-decision-row')).toBeTruthy();expect(container.querySelector('.sc-card > .sc-decision')).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'Details'}));expect(screen.getByText(/About a dozen manual stages/)).toBeTruthy();expect(screen.getByRole('button',{name:'More info'})).toBeTruthy();expect(screen.getByRole('tabpanel')).toBe(work);
- fireEvent.click(screen.getByRole('button',{name:'Back'}));expect(screen.getByRole('button',{name:'Merge'})).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Back'}));expect(screen.getByRole('button',{name:'Approve'})).toBeTruthy();
 });
 
 it('PR status occupies the leading position with no extra CI mark near Merge',()=>{
@@ -54,11 +54,11 @@ it('PR status occupies the leading position with no extra CI mark near Merge',()
 it('delegates Details to the native panel without replacing card rows',()=>{
  const onDetails=vi.fn();render(<StatusView board={{...board,snapshots:[board.snapshots[4]]}} storageKey="panel-test" onAction={()=>{}} onThread={()=>{}} onDetails={onDetails}/>);
  fireEvent.click(screen.getByRole('tab',{name:/Judge:/}));fireEvent.click(screen.getByRole('button',{name:'Details'}));
- expect(onDetails).toHaveBeenCalledOnce();expect(screen.getByRole('button',{name:'Merge'})).toBeTruthy();expect(screen.queryByRole('button',{name:'Back'})).toBeNull();
+ expect(onDetails).toHaveBeenCalledOnce();expect(screen.getByRole('button',{name:'Approve'})).toBeTruthy();expect(screen.queryByRole('button',{name:'Back'})).toBeNull();
 });
-it('offers Approve for pending PRs, drafts approval without merging, and hides it once approved',()=>{
+it('offers one Approve action for PRs and hides it once approved',()=>{
  const snapshot={...board.snapshots[4],mode:'live' as const,items:board.snapshots[4].items.filter(i=>i.id==='trainer-pr-467').map(i=>({...i,reviewState:'pending' as const}))};
  const onAction=vi.fn();const props={board:{revision:1,snapshots:[snapshot]},storageKey:'approve-test',onAction,onThread:()=>{}};
- const {rerender}=render(<StatusView {...props}/>);fireEvent.click(screen.getByRole('button',{name:'Approve'}));expect(onAction).toHaveBeenCalledWith(expect.stringContaining('do not merge it yet'));expect(screen.getByRole('button',{name:'Merge'})).toBeTruthy();
+ const {rerender}=render(<StatusView {...props}/>);fireEvent.click(screen.getByRole('button',{name:'Approve'}));expect(onAction).toHaveBeenCalledWith(expect.stringContaining('then merge'));expect(screen.getByRole('button',{name:'Approve'})).toBeTruthy();expect(screen.queryByRole('button',{name:'Merge'})).toBeNull();
  rerender(<StatusView {...props} board={{revision:2,snapshots:[{...snapshot,items:snapshot.items.map(i=>({...i,reviewState:'approved' as const}))}]}}/>);expect(screen.queryByRole('button',{name:'Approve'})).toBeNull();
 });

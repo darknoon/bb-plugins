@@ -7,5 +7,5 @@
 - Completed tasks use a green check. Normal attention stays green; important decisions yellow, urgent decisions red. Counts do not imply urgency.
 - Artifact titles underline on hover; action controls do not.
 - Agent instructions describe content semantics, not visual implementation.
-- Historical review data is sourced; it never claims to be live. Historical choices simulate; live choices insert a draft.
+- Historical review data is sourced; it never claims to be live. Approve posts a concise approval and merge request in the current chat; other actions currently draft requests.
 - Per-item dismissal is proposed, not implemented.
