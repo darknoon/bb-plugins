@@ -62,3 +62,9 @@ it('offers one Approve action for PRs and hides it once approved',()=>{
  const {rerender}=render(<StatusView {...props}/>);fireEvent.click(screen.getByRole('button',{name:'Approve'}));expect(onAction).toHaveBeenCalledWith('Approve #467 for merge.');expect(screen.getByRole('button',{name:'Approve'})).toBeTruthy();expect(screen.queryByRole('button',{name:'Merge'})).toBeNull();
  rerender(<StatusView {...props} board={{revision:2,snapshots:[{...snapshot,items:snapshot.items.map(i=>({...i,reviewState:'approved' as const}))}]}}/>);expect(screen.queryByRole('button',{name:'Approve'})).toBeNull();
 });
+it('collapses to lanes and remembers the choice without losing the selected lane',()=>{
+ const props={board,storageKey:'collapse-test',onAction:()=>{},onThread:()=>{}};
+ const view=render(<StatusView {...props}/>);fireEvent.click(screen.getByRole('tab',{name:/Judge:/}));fireEvent.click(screen.getByRole('button',{name:'Collapse status card'}));
+ expect(screen.queryByRole('tabpanel')).toBeNull();expect(screen.getByRole('tab',{name:/Judge:/}).getAttribute('aria-selected')).toBe('true');view.unmount();
+ render(<StatusView {...props}/>);expect(screen.queryByRole('tabpanel')).toBeNull();fireEvent.click(screen.getByRole('button',{name:'Expand status card'}));expect(screen.getByRole('tabpanel').getAttribute('aria-label')).toBe('Judge');
+});

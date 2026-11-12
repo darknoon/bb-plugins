@@ -15,3 +15,5 @@ Show the three most useful items per lane. Retire stale completed work. Spend us
 PR `reviewState`: pending, approved, or changes_requested. Open PRs show one Approve button: it posts approval and a merge request in the current chat. Recheck head and CI, then merge; do not ask for merge permission again. Once pinned, do not repeat the card’s status in replies.
 
 When asked to clarify a decision, update its `context` (up to 2000 characters), question and options in the card; reply briefly. Explain the change and real tradeoff, not just what is blocked.
+
+Keep activity about current work (e.g. Resolving conflicts), not approval already recorded in `reviewState`.
