@@ -3,7 +3,8 @@
 Agent-maintained work lanes above a BB thread's composer: tasks, PRs, run links,
 spend and decisions. Decision details open the native right-side panel. Tasks
 link to their owning chat. Approve posts approval and a request to recheck head and CI, then merge, in the
-current chat. The agent executes the merge; the button does not call GitHub directly. Other live actions draft requests. Historical
+current chat. The agent executes the merge; the button does not call GitHub directly. Decision choices post directly to the card’s original chat. More info and other
+row actions draft requests. Historical
 examples simulate other choices; Approve remains an explicit real action.
 
 Each plugin in this repository owns its package manifest and committed npm

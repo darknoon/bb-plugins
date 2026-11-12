@@ -19,3 +19,5 @@ When asked to clarify a decision, update its `context` (up to 2000 characters), 
 Keep activity about current work (e.g. Resolving conflicts), not approval already recorded in `reviewState`.
 
 After approval, update activity as work proceeds (Resolving conflicts, Merging, Deploying) and publish merge/deploy results promptly. An approved open PR can keep a Merge action; never leave stale open rows after merging.
+
+Decision options post their prompt directly to the card’s original chat. More info only drafts a clarification request. Never use a new thread for a decision response.

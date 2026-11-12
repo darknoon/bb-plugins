@@ -26,3 +26,14 @@ it('approval posts to the current chat, persists once and never targets the owne
   await harness.behavior.callRpc('approve',{...args,expectedRevision:2});expect(send).toHaveBeenCalledOnce();
  }finally{await harness.lifecycle.dispose()}
 });
+it('decision choices send only to the card thread and deduplicate repeated clicks',async()=>{
+ const {bb,harness}=createFakePluginHost({pluginId:'status-card'});const send=vi.fn().mockResolvedValue({});harness.sdk.stub('threads.send',send);plugin(bb);
+ try{
+  const threadId='thr_abc123',snapshot=examples.find(s=>s.decisions.length)!;
+  await harness.behavior.callRpc('publish',{threadId,expectedRevision:0,board:{snapshots:[snapshot]}});
+  const args={threadId,expectedRevision:1,snapshotId:snapshot.id,decisionId:snapshot.decisions[0].id,optionIndex:0};
+  await harness.behavior.callRpc('decide',args);await harness.behavior.callRpc('decide',args);
+  expect(send).toHaveBeenCalledOnce();expect(send.mock.calls[0][0]).toMatchObject({threadId,input:[{text:snapshot.decisions[0].options[0].prompt}]});
+  expect(harness.sdk.callsTo('threads.create')).toHaveLength(0);
+ }finally{await harness.lifecycle.dispose()}
+});
