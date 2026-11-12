@@ -68,3 +68,11 @@ it('collapses to lanes and remembers the choice without losing the selected lane
  expect(screen.queryByRole('tabpanel')).toBeNull();expect(screen.getByRole('tab',{name:/Judge:/}).getAttribute('aria-selected')).toBe('true');view.unmount();
  render(<StatusView {...props}/>);expect(screen.queryByRole('tabpanel')).toBeNull();fireEvent.click(screen.getByRole('button',{name:'Expand status card'}));expect(screen.getByRole('tabpanel').getAttribute('aria-label')).toBe('Judge');
 });
+
+it('merged PRs have a check unless deployment is explicitly pending',()=>{
+ const source=board.snapshots[4];const pr=source.items.find(i=>i.kind==='pr')!;
+ const item={...pr,state:'done' as const,prState:'merged' as const,ci:undefined,deployment:undefined,action:undefined};
+ const props={board:{revision:1,snapshots:[{...source,items:[item],decisions:[]}]},storageKey:'merged-test',onAction:()=>{},onThread:()=>{}};
+ const {container,rerender}=render(<StatusView {...props}/>);fireEvent.click(screen.getByRole('tab',{name:/Platform:/}));expect(container.querySelector('.sc-task-dot')?.textContent).toBe('✓');
+ rerender(<StatusView {...props} board={{revision:2,snapshots:[{...source,items:[{...item,deployment:'queued'}],decisions:[]}]}}/>);expect(container.querySelector('.sc-task-dot')?.textContent).toBe('');
+});

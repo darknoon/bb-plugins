@@ -28,7 +28,7 @@ export function StatusView({designControls=false,board,storageKey,onAction,onThr
  function link(url:string,children:ReactNode,title?:string,className?:string){return <a href={url} title={title} className={className} onClick={e=>{if(onUrl){e.preventDefault();onUrl(url)}}} target="_blank" rel="noopener noreferrer">{children}</a>}
  const sorted=(items:Item[])=>[...items].sort((a,b)=>Number(a.state==='done')-Number(b.state==='done'));
  function status(item:Item){
-  const state=item.state==='blocked'||item.ci==='failed'||item.deployment==='failed'?'blocked':item.state==='active'?'active':item.prState==='merged'&&item.deployment!=='live'?'waiting':item.state==='done'||item.ci==='passed'?'done':item.state;
+  const state=item.state==='blocked'||item.ci==='failed'||item.deployment==='failed'?'blocked':item.prState==='merged'?(item.deployment==='queued'||item.deployment==='deploying'?'waiting':'done'):item.state==='active'?'active':item.state==='done'||item.ci==='passed'?'done':item.state;
   const label=item.kind==='pr'?[item.activity,item.ci?`CI ${item.ci}`:'',item.prState==='merged'?`Merged · ${item.deployment||'deployment unknown'}`:''].filter(Boolean).join(' · '):item.state==='active'?'Work in progress':item.state;
   return <span className={`sc-task-dot ${state}`} role="img" aria-label={label} title={`${item.owner.name}: ${label}`}>{state==='done'?'✓':state==='blocked'?'!':''}</span>;
  }
