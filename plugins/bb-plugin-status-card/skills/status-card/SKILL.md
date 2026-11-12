@@ -17,3 +17,5 @@ PR `reviewState`: pending, approved, or changes_requested. Open PRs show one App
 When asked to clarify a decision, update its `context` (up to 2000 characters), question and options in the card; reply briefly. Explain the change and real tradeoff, not just what is blocked.
 
 Keep activity about current work (e.g. Resolving conflicts), not approval already recorded in `reviewState`.
+
+After approval, update activity as work proceeds (Resolving conflicts, Merging, Deploying) and publish merge/deploy results promptly. An approved open PR can keep a Merge action; never leave stale open rows after merging.
