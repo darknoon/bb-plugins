@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Status Card",
-    "description": "Agent-maintained work lanes, activity and decisions pinned above the composer.",
+    "description": "Concise work lanes above the composer. Keep titles short, activity meaningful, and omit filler or duplicate status.",
     "branding": {
       "icon": "ListTodo"
     },

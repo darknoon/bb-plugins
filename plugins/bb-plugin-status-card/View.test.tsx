@@ -76,3 +76,9 @@ it('merged PRs have a check unless deployment is explicitly pending',()=>{
  const {container,rerender}=render(<StatusView {...props}/>);fireEvent.click(screen.getByRole('tab',{name:/Platform:/}));expect(container.querySelector('.sc-task-dot')?.textContent).toBe('✓');
  rerender(<StatusView {...props} board={{revision:2,snapshots:[{...source,items:[{...item,deployment:'queued'}],decisions:[]}]}}/>);expect(container.querySelector('.sc-task-dot')?.textContent).toBe('');
 });
+it('renders every item in a lane so overflow stays reachable',()=>{
+ const source=board.snapshots[4],base=source.items.find(i=>i.kind==='pr')!;
+ const items=Array.from({length:7},(_,n)=>({...base,id:`overflow-${n}`,title:`Work ${n+1}`}));
+ render(<StatusView board={{revision:1,snapshots:[{...source,items,decisions:[]}]}} storageKey="overflow-test" onAction={()=>{}} onThread={()=>{}}/>);
+ fireEvent.click(screen.getByRole('tab',{name:/Platform:/}));expect(screen.getByRole('tabpanel').querySelectorAll('.sc-row')).toHaveLength(7);expect(screen.getByText('Work 7')).toBeTruthy();
+});

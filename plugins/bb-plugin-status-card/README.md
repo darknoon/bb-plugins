@@ -25,5 +25,6 @@ SDK's test harness; they are not services added by this plugin.
 No card appears in other threads until their agent publishes one.
 
 `node build-preview.mjs [output.html]` builds the standalone design preview.
-The normal card displays three items per lane. Per-item dismissal remains a
+The card has a fixed 144px scrollable list with all lane items accessible.
+Keep titles and activity concise; scrolling is not a reason to retain filler. Per-item dismissal remains a
 proposed design, not an implemented feature.

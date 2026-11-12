@@ -1,6 +1,6 @@
 # UI contract
 
-- Fixed 96px content area with three 32px rows; no footer, paging arrow or visible design controls.
+- Fixed 144px scrollable content area with 32px rows; the fifth row peeks into view. No footer, paging arrow or visible design controls.
 - Decisions occupy ordinary rows. Details opens BB's native side panel, preserving the card.
 - Task owner links use native chat-name pills. Run links open the platform artifact.
 - PRs show one leading status marker, title, specific activity and an action. CI is structured separately, with details in the marker tooltip.

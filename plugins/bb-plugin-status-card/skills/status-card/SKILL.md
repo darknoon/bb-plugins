@@ -1,8 +1,8 @@
 ---
 name: status-card
-description: Maintain a compact, evidence-backed work card above this thread’s composer.
+description: Maintain a concise work card: short titles, essential activity, no filler or duplicate status.
 ---
-Contract v0.2.
+Contract v0.3.
 
 Read with `status_card_read`; publish one snapshot using its revision (0 if absent). Re-read conflicts. Publishing replaces the card: retain useful unfinished work and pending decisions.
 
@@ -10,7 +10,7 @@ Use stable IDs, real owners, exact timestamped evidence, and verified links. Inc
 
 Decisions need concise context and explicit options; More info is automatic. Normal attention stays green; `priority: important` is yellow, `urgent` red. Reserve urgency for real consequences.
 
-Show the three most useful items per lane. Retire stale completed work. Spend uses metric amounts and a lane summary. `status_card_clear` removes the card.
+Keep content concise: short titles, only meaningful activity, no filler or duplicate status. Put important work first. All items are accessible by scrolling; do not drop unfinished work to fit the visible rows. Retire stale completed work. Spend uses metric amounts and a lane summary. `status_card_clear` removes the card.
 
 PR `reviewState`: pending, approved, or changes_requested. Open PRs show one Approve button: it posts approval and a merge request in the current chat. Recheck head and CI, then merge; do not ask for merge permission again. Once pinned, do not repeat the card’s status in replies.
 
