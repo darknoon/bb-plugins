@@ -34,6 +34,7 @@ function ago(t: number) {
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 }
 const clip = (t: string, n: number) => (t.length > n ? "…" + t.slice(t.length - n + 1) : t);
+const short = (t: string) => (t.length > 14 ? t.slice(0, 13) + "…" : t);
 const parentOf = (p: string) => (p.lastIndexOf("/") <= 0 ? "/" : p.slice(0, p.lastIndexOf("/")));
 const tilde = (p: string, home: string) => (p === home ? "~" : p.startsWith(home + "/") ? "~" + p.slice(home.length) : p);
 const within = (c: string, p: string) => c === p || c.startsWith(p === "/" ? "/" : p + "/");
@@ -49,7 +50,8 @@ interface Arc {
 }
 function layout(root: ViewNode): Arc[] {
   const out: Arc[] = [];
-  const total = Math.max(root.size, 1);
+  // A disk root also carries a "Free space" child, so its children can add up to more than its size.
+  const total = Math.max(root.size, (root.children ?? []).reduce((t, c) => t + c.size, 0), 1);
   function walk(n: ViewNode, depth: number, a0: number, hue: number | null) {
     let a = a0;
     (n.children ?? []).forEach((c, i) => {
@@ -83,6 +85,7 @@ function sector(cx: number, cy: number, r0: number, r1: number, a0: number, a1: 
 }
 function fill(a: Arc) {
   const k = a.node.kind;
+  if (k === "free") return "hsl(220 10% 90%)";
   if (k === "rest" || k === "small") return `hsl(${a.hue} 8% ${60 + a.depth * 4}%)`;
   const light = 50 + (a.depth - 1) * 8;
   return k === "file" ? `hsl(${a.hue} 35% ${light + 6}%)` : `hsl(${a.hue} 68% ${light}%)`;
@@ -188,7 +191,7 @@ function Sunburst({
                 d={geo}
                 fill={fill(a)}
                 data-path={a.node.path}
-                className={`du-arc${hot === a.node.path ? " hot" : ""}${a.node.kind === "dir" && a.node.hasChildren ? " dive" : ""}`}
+                className={`du-arc${a.node.kind === "free" ? " free" : ""}${hot === a.node.path ? " hot" : ""}${a.node.kind === "dir" && a.node.hasChildren ? " dive" : ""}`}
               />
               {marked.has(a.node.path) && <path d={geo} fill="url(#du-hatch)" pointerEvents="none" />}
             </g>
@@ -281,22 +284,32 @@ function Status({ s, rpc, act }: { s: State; rpc: Client; act: Act }) {
   const [folder, setFolder] = useState("");
   const est = estimate(s);
   const current = s.root;
-  const scopes = [
-    { label: "Home", root: s.home },
-    { label: "Whole Mac", root: "/" },
-  ];
+  const disks = s.disks.length ? s.disks : [{ path: "/", name: "Whole Mac", saved: true, size: 0, free: 0 }];
+  const scopes = [{ label: "Home", root: s.home, saved: true }, ...disks.map((d) => ({ label: d.name, root: d.path, saved: d.saved || d.path === "/" }))];
   const isCustom = !!current && !scopes.some((x) => x.root === current);
   const off = busy || s.phase === "starting" || s.phase === "error";
-  const where = (r: string) => (r === "/" ? "whole Mac" : tilde(r, s.home));
+  const where = (r: string) => (r === "/" ? "whole Mac" : (s.disks.find((d) => d.path === r)?.name ?? tilde(r, s.home)));
   return (
     <div className={`du-status du-${s.phase}`} role="status" aria-live="polite">
       <div className="du-toprow">
         <div className="du-scope" role="group" aria-label="What to show">
-          {scopes.map((x) => (
-            <button key={x.root} aria-pressed={current === x.root && !custom} disabled={off} onClick={() => (setCustom(false), act(() => rpc.call("open", { root: x.root })))}>
-              {x.label}
-            </button>
-          ))}
+          {scopes.map((x) =>
+            x.saved || current === x.root ? (
+              <button key={x.root} aria-pressed={current === x.root && !custom} disabled={off} title={x.root} onClick={() => (setCustom(false), act(() => rpc.call("open", { root: x.root })))}>
+                {short(x.label)}
+              </button>
+            ) : (
+              // Never scanned: another disk can trigger a macOS "access removable volume" prompt on the Mac.
+              <Confirm
+                key={x.root}
+                label={short(x.label)}
+                confirm="Scan it?"
+                disabled={off}
+                title={`${x.root} has not been scanned. Scanning another disk can show a macOS permission prompt on the Mac's screen.`}
+                onConfirm={() => (setCustom(false), act(() => rpc.call("open", { root: x.root })))}
+              />
+            ),
+          )}
           <button aria-pressed={custom || isCustom} disabled={off} onClick={() => (setFolder(isCustom ? tilde(current!, s.home) : "~/"), setCustom(!custom))}>
             {isCustom && !custom ? clip(tilde(current!, s.home), 16) : "Folder…"}
           </button>
@@ -589,7 +602,18 @@ function DiskUsage() {
     }
   };
 
-  const load = useCallback((p: string) => rpc.call("view", { path: p, depth: RINGS }), [rpc]);
+  const disks = useRef<State["disks"]>([]);
+  disks.current = s?.disks ?? [];
+  /** Fetch a view; at a disk's top level, add the disk's free space as one more wedge. */
+  const load = useCallback(
+    async (p: string) => {
+      const v = await rpc.call("view", { path: p, depth: RINGS });
+      const d = disks.current.find((x) => x.path === v.path);
+      if (!d || d.free <= 0) return v;
+      return { ...v, children: [...(v.children ?? []), { name: "Free space", path: ":free", kind: "free" as const, size: d.free, files: 0 }] };
+    },
+    [rpc],
+  );
   const refresh = useCallback(async () => {
     const st = await rpc.call("state", null);
     setS(st);

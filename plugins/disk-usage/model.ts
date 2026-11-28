@@ -7,7 +7,7 @@ export interface ViewNode {
   path: string;
   size: number;
   files: number;
-  kind: "dir" | "file" | "small" | "skipped" | "error" | "rest";
+  kind: "dir" | "file" | "small" | "skipped" | "error" | "rest" | "free";
   reason?: string;
   count?: number;
   hasChildren?: boolean;

@@ -1,5 +1,5 @@
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, statSync, statfsSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statSync, statfsSync } from "node:fs";
 import { rm, lstat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -40,6 +40,8 @@ const stateSchema = z.object({
   /** Privacy-guarded folders are skipped automatically only on macOS hosts. */
   macos: z.boolean(),
   allowed: z.array(z.string()),
+  /** Mounted disks: "/" plus anything under /Volumes, with size and free space. */
+  disks: z.array(z.object({ path: z.string(), name: z.string(), size: z.number(), free: z.number(), saved: z.boolean() })),
   /** The delete-set run in progress (or the last one, until dismissed). */
   job: z
     .object({
@@ -125,8 +127,35 @@ export default function diskUsage(bb: BbPluginApi) {
     home,
     macos: process.platform === "darwin",
     allowed: getSetting("allowed", [] as string[]),
+    disks: [],
     job: null,
   };
+  /** "/" and each real volume under /Volumes (skips the "Macintosh HD" link to /). */
+  function listDisks(): State["disks"] {
+    const out: State["disks"] = [];
+    const add = (p: string, name: string) => {
+      try {
+        const fs = statfsSync(p);
+        out.push({ path: p, name, size: fs.blocks * fs.bsize, free: fs.bavail * fs.bsize, saved: existsSync(cacheFile(p, home)) });
+      } catch {}
+    };
+    add("/", process.platform === "darwin" ? "Whole Mac" : "/");
+    if (process.platform === "darwin") {
+      let names: string[] = [];
+      try {
+        names = readdirSync("/Volumes");
+      } catch {}
+      const volDev = statSync("/Volumes").dev;
+      for (const n of names) {
+        const p = `/Volumes/${n}`;
+        try {
+          const st = lstatSync(p);
+          if (st.isDirectory() && st.dev !== volDev) add(p, n);
+        } catch {}
+      }
+    }
+    return out;
+  }
   const publish = () => bb.realtime.publish("state", {});
 
   // The tree is cached in the same place the `diskscan` CLI uses, so agents'
@@ -148,6 +177,7 @@ export default function diskUsage(bb: BbPluginApi) {
     if (state.last?.root !== s.root) {
       const h = history()[s.root];
       state.last = { root: s.root, files: s.files, dirs: 0, bytes: s.size, skipped: h?.skipped ?? 0, ms: h?.ms ?? 0, cancelled: false, at: s.scannedAt };
+      setSetting("last", state.last); // so a plugin restart reopens the scan on screen
     }
   }
   /** Pick up a scan the CLI refreshed since we last loaded or saved. */
@@ -406,6 +436,7 @@ export default function diskUsage(bb: BbPluginApi) {
   bb.rpc.register(contract, {
     async state() {
       await syncFromCache();
+      state.disks = listDisks();
       return state;
     },
     async scan({ root }) {

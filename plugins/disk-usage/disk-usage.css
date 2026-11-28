@@ -690,3 +690,18 @@
 .du-scanform {
   margin: 8px 0 0;
 }
+.du-arc.free {
+  fill: color-mix(in srgb, var(--muted-foreground) 14%, transparent);
+  stroke-dasharray: 3 3;
+}
+.du-k-free .du-name {
+  color: var(--muted-foreground);
+}
+.du-scope {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.du-scope button {
+  flex: none;
+  white-space: nowrap;
+}
