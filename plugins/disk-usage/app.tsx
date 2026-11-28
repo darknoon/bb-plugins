@@ -8,6 +8,7 @@ type Client = ReturnType<typeof useRpc<typeof contract>>;
 type Act = (f: () => Promise<unknown>) => Promise<void>;
 const RINGS = 4;
 const TAU = Math.PI * 2;
+const ANIM_MS = 420;
 
 function fmt(n: number) {
   if (n < 1000) return `${n} B`;
@@ -64,24 +65,15 @@ function layout(root: ViewNode): Arc[] {
   walk(root, 1, 0, null);
   return out;
 }
-const S = 520,
-  C = S / 2,
-  R0 = 88,
-  RW = (C - R0 - 4) / RINGS;
-/** Where an arc sits in the chart: the point a zoom grows out of or into. */
-function centroid(a: Arc) {
-  const m = (a.a0 + a.a1) / 2,
-    r = R0 + (a.depth - 0.5) * RW;
-  return { x: C + r * Math.sin(m), y: C - r * Math.cos(m) };
+/** The "camera": which angular window and ring offset fills the chart. */
+interface Cam {
+  a0: number;
+  a1: number;
+  d: number;
 }
-/** A zoom between two levels: the outgoing view, and the point both views scale around. */
-export interface Zoom {
-  prev: ViewNode;
-  origin: { x: number; y: number };
-  dir: "in" | "out";
-  key: number;
-}
-const ZOOM = 2.6;
+const IDENTITY: Cam = { a0: 0, a1: TAU, d: 0 };
+const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 function sector(cx: number, cy: number, r0: number, r1: number, a0: number, a1: number) {
   if (a1 - a0 >= TAU - 1e-4) a1 = a0 + TAU - 1e-4;
@@ -96,84 +88,31 @@ function fill(a: Arc) {
   return k === "file" ? `hsl(${a.hue} 35% ${light + 6}%)` : `hsl(${a.hue} 68% ${light}%)`;
 }
 
-function Rings({ view, hot, marked, live }: { view: ViewNode; hot: string | null; marked: Set<string>; live: boolean }) {
-  const arcs = useMemo(() => layout(view), [view]);
-  return (
-    <>
-      {arcs.map((a) => {
-        const geo = sector(C, C, R0 + (a.depth - 1) * RW + 1, R0 + a.depth * RW, a.a0, a.a1);
-        return (
-          <g key={a.node.path}>
-            <path
-              d={geo}
-              fill={fill(a)}
-              data-path={live ? a.node.path : undefined}
-              className={`du-arc${live && hot === a.node.path ? " hot" : ""}${live && a.node.kind === "dir" && a.node.hasChildren ? " dive" : ""}`}
-            />
-            {marked.has(a.node.path) && <path d={geo} fill="url(#du-hatch)" pointerEvents="none" />}
-          </g>
-        );
-      })}
-    </>
-  );
-}
-
 function Sunburst({
   view,
-  zoom,
+  cam,
   hot,
   marked,
   onHot,
   onOpen,
   onUp,
-  onZoomed,
 }: {
   view: ViewNode;
-  zoom: Zoom | null;
+  cam: Cam;
   hot: string | null;
   marked: Set<string>;
   onHot: (p: string | null) => void;
   onOpen: (a: Arc) => void;
   onUp: (() => void) | null;
-  onZoomed: () => void;
 }) {
   const arcs = useMemo(() => layout(view), [view]);
   const byPath = useMemo(() => new Map(arcs.map((a) => [a.node.path, a])), [arcs]);
-  const c = C,
-    r0 = R0;
+  const S = 520,
+    c = S / 2,
+    r0 = 88,
+    w = (c - r0 - 4) / RINGS;
   const wrap = useRef<HTMLDivElement>(null);
-  const curRef = useRef<SVGGElement>(null);
-  const prevRef = useRef<SVGGElement>(null);
   const [press, setPress] = useState<{ x: number; y: number; path: string | null; center: boolean } | null>(null);
-
-  // The zoom: the outgoing level scales up (in) or down (out) around the
-  // tapped segment and fades, while the new level grows from or settles to it.
-  useLayoutEffect(() => {
-    if (!zoom) return;
-    const cur = curRef.current,
-      prev = prevRef.current;
-    if (!cur || !prev) return onZoomed();
-    const o = `${zoom.origin.x}px ${zoom.origin.y}px`;
-    cur.style.transformOrigin = prev.style.transformOrigin = o;
-    const opts: KeyframeAnimationOptions = { duration: 480, easing: "cubic-bezier(.25,.8,.25,1)", fill: "both" };
-    const big = `scale(${ZOOM})`,
-      small = `scale(${1 / ZOOM})`;
-    const [prevTo, curFrom] = zoom.dir === "in" ? [big, small] : [small, big];
-    const a1 = prev.animate([{ transform: "scale(1)", opacity: 1 }, { transform: prevTo, opacity: 0 }], opts);
-    const a2 = cur.animate([{ transform: curFrom, opacity: 0 }, { transform: "scale(1)", opacity: 1 }], opts);
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      a2.cancel();
-      onZoomed();
-    };
-    a2.finished.then(finish, finish);
-    return () => {
-      a1.cancel();
-      a2.cancel();
-    };
-  }, [zoom?.key]);
 
   const hit = (x: number, y: number) => {
     const el = document.elementFromPoint(x, y) as Element | null;
@@ -184,7 +123,7 @@ function Sunburst({
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
   const down = (e: RPointerEvent) => {
-    if (e.button !== 0 || zoom) return;
+    if (e.button !== 0) return;
     try {
       (e.currentTarget as Element).setPointerCapture(e.pointerId);
     } catch {}
@@ -193,7 +132,6 @@ function Sunburst({
     onHot(h.path);
   };
   const move = (e: RPointerEvent) => {
-    if (zoom) return;
     const h = hit(e.clientX, e.clientY);
     if (press) setPress({ ...local(e), ...h });
     if (press || e.pointerType === "mouse") onHot(h.path);
@@ -210,6 +148,7 @@ function Sunburst({
     }
   };
 
+  const span = cam.a1 - cam.a0;
   const hotArc = hot ? byPath.get(hot) : undefined;
   const label = hotArc?.node ?? view;
   const shown = press?.path ? byPath.get(press.path)?.node : null;
@@ -230,20 +169,31 @@ function Sunburst({
           <pattern id="du-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <rect width="3" height="7" fill="rgba(0,0,0,.35)" />
           </pattern>
-          <clipPath id="du-disc">
-            <circle cx={C} cy={C} r={C - 1} />
-          </clipPath>
         </defs>
-        <g clipPath="url(#du-disc)">
-        {zoom && (
-          <g ref={prevRef} className="du-layer" pointerEvents="none">
-            <Rings view={zoom.prev} hot={null} marked={marked} live={false} />
-          </g>
-        )}
-        <g ref={curRef} className="du-layer" key={view.path}>
-          <Rings view={view} hot={hot} marked={marked} live={!zoom} />
-        </g>
-        </g>
+        {arcs.map((a) => {
+          const d = a.depth - cam.d;
+          const t0 = ((a.a0 - cam.a0) / span) * TAU,
+            t1 = ((a.a1 - cam.a0) / span) * TAU;
+          const b0 = Math.max(0, t0),
+            b1 = Math.min(TAU, t1);
+          if (d <= 0.02 || d > RINGS + 0.98 || b1 - b0 < 0.002) return null;
+          const inner = Math.max(r0, r0 + (d - 1) * w) + 1;
+          const outer = Math.min(c - 2, r0 + d * w);
+          if (outer - inner < 0.5) return null;
+          const geo = sector(c, c, inner, outer, b0, b1);
+          const opacity = Math.min(1, d, RINGS + 1 - d);
+          return (
+            <g key={a.node.path} style={{ opacity }} className="du-arcg">
+              <path
+                d={geo}
+                fill={fill(a)}
+                data-path={a.node.path}
+                className={`du-arc${hot === a.node.path ? " hot" : ""}${a.node.kind === "dir" && a.node.hasChildren ? " dive" : ""}`}
+              />
+              {marked.has(a.node.path) && <path d={geo} fill="url(#du-hatch)" pointerEvents="none" />}
+            </g>
+          );
+        })}
         <g className={`du-center${onUp ? " up" : ""}`} data-center>
           <circle cx={c} cy={c} r={r0 - 3} />
           <text x={c} y={c - 14} className="du-c-name">
@@ -580,7 +530,7 @@ function DiskUsage() {
   const rpc = useRpc<typeof contract>();
   const [s, setS] = useState<State | null>(null);
   const [view, setView] = useState<ViewNode | null>(null);
-  const [zoom, setZoom] = useState<Zoom | null>(null);
+  const [cam, setCam] = useState<Cam>(IDENTITY);
   const [hot, setHot] = useState<string | null>(null);
   const [items, setItems] = useState<Suggestion[]>([]);
   const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
@@ -639,38 +589,45 @@ function DiskUsage() {
     }, [refresh, reloadView]),
   );
 
-  /** Move the chart to `target`, zooming when it is inside or above the current view. */
+  const animate = (from: Cam, to: Cam) =>
+    new Promise<void>((done) => {
+      const id = ++anim.current;
+      const t0 = performance.now();
+      const step = (now: number) => {
+        if (id !== anim.current) return done();
+        const t = ease(Math.min(1, (now - t0) / ANIM_MS));
+        setCam({ a0: lerp(from.a0, to.a0, t), a1: lerp(from.a1, to.a1, t), d: lerp(from.d, to.d, t) });
+        if (t < 1) requestAnimationFrame(step);
+        else done();
+      };
+      requestAnimationFrame(step);
+    });
+
+  /** Move the chart to `target`, animating when it is inside or above the current view. */
   const go = async (target: string) => {
     if (!view || target === view.path) return;
     setHot(null);
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const v = await load(target);
-    const id = ++anim.current;
-    let origin: { x: number; y: number } | null = null;
-    let dir: Zoom["dir"] = "in";
     if (within(target, view.path)) {
-      // The tapped segment in the current chart (or its outermost visible ancestor).
-      let p = target;
-      let arc: Arc | undefined;
-      const arcs = layout(view);
-      while (!arc && p !== view.path) {
-        arc = arcs.find((a) => a.node.path === p);
-        p = parentOf(p);
-      }
-      if (arc) origin = centroid(arc);
-    } else if (within(view.path, target)) {
-      dir = "out";
-      const arcs = layout(v);
-      let p = view.path;
-      let arc: Arc | undefined;
-      while (!arc && p !== target) {
-        arc = arcs.find((a) => a.node.path === p);
-        p = parentOf(p);
-      }
-      if (arc) origin = centroid(arc);
+      // Dive: zoom the current rings onto the target, then swap in fresh data.
+      const arc = layout(view).find((a) => a.node.path === target);
+      const next = load(target);
+      if (arc && !reduce) await animate(IDENTITY, { a0: arc.a0, a1: arc.a1, d: arc.depth });
+      const v = await next;
+      anim.current++;
+      setView(v);
+      setCam(IDENTITY);
+    } else {
+      const v = await load(target);
+      const arc = within(view.path, target) ? layout(v).find((a) => a.node.path === view.path) : undefined;
+      anim.current++;
+      setView(v);
+      if (arc && !reduce) {
+        const from = { a0: arc.a0, a1: arc.a1, d: arc.depth };
+        setCam(from);
+        await animate(from, IDENTITY);
+      } else setCam(IDENTITY);
     }
-    setZoom(origin && !reduce ? { prev: view, origin, dir, key: id } : null);
-    setView(v);
   };
 
   const act: Act = useCallback(
@@ -748,16 +705,7 @@ function DiskUsage() {
               Ask agent
             </button>
             </div>
-            <Sunburst
-              view={view}
-              zoom={zoom}
-              hot={hot}
-              marked={marked}
-              onHot={setHot}
-              onOpen={(a) => open(a.node)}
-              onUp={onUp}
-              onZoomed={() => setZoom(null)}
-            />
+            <Sunburst view={view} cam={cam} hot={hot} marked={marked} onHot={setHot} onOpen={(a) => open(a.node)} onUp={onUp} />
           </div>
           <section className="du-side">
             <div className="du-tabs" role="tablist">
