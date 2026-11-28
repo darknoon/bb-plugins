@@ -206,7 +206,8 @@ fn scan(state: Arc<State>, id: Value, root: String, allow: Vec<String>, home: St
     };
     if graft {
         let t = state.tree.lock().unwrap();
-        match t.as_ref().and_then(|t| t.find(&root)) {
+        let parent = root.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }).unwrap_or("/");
+        match t.as_ref().and_then(|t| t.find(&root).or_else(|| t.find(parent))) {
             Some(_) => {}
             None => return fail(&id, "That folder is not in the current scan"),
         }

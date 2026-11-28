@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ThreadTitle, definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from "react";
+import { ThreadTitle, definePluginApp, useBbNavigate, useComposer, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { State, Suggestion, contract } from "./server";
 import type { ViewNode } from "./model";
 import "./disk-usage.css";
 
 type Client = ReturnType<typeof useRpc<typeof contract>>;
+type Act = (f: () => Promise<unknown>) => Promise<void>;
 const RINGS = 4;
 const TAU = Math.PI * 2;
+const ANIM_MS = 420;
 
 function fmt(n: number) {
   if (n < 1000) return `${n} B`;
@@ -34,6 +36,8 @@ function ago(t: number) {
 const clip = (t: string, n: number) => (t.length > n ? "…" + t.slice(t.length - n + 1) : t);
 const parentOf = (p: string) => (p.lastIndexOf("/") <= 0 ? "/" : p.slice(0, p.lastIndexOf("/")));
 const tilde = (p: string, home: string) => (p === home ? "~" : p.startsWith(home + "/") ? "~" + p.slice(home.length) : p);
+const within = (c: string, p: string) => c === p || c.startsWith(p === "/" ? "/" : p + "/");
+const ACTIVE = new Set(["open", "queued", "removing"]);
 
 // ---- sunburst geometry ----------------------------------------------------
 interface Arc {
@@ -51,7 +55,7 @@ function layout(root: ViewNode): Arc[] {
     (n.children ?? []).forEach((c, i) => {
       const span = (c.size / total) * TAU;
       const h = hue ?? (205 + i * 137.508) % 360;
-      if (span > 0.004 && c.kind !== "skipped" && c.kind !== "error") {
+      if (span > 0.003 && c.kind !== "skipped" && c.kind !== "error") {
         out.push({ node: c, depth, a0: a, a1: a + span, hue: h });
         if (depth < RINGS) walk(c, depth + 1, a, h);
       }
@@ -61,82 +65,172 @@ function layout(root: ViewNode): Arc[] {
   walk(root, 1, 0, null);
   return out;
 }
+/** The "camera": which angular window and ring offset fills the chart. */
+interface Cam {
+  a0: number;
+  a1: number;
+  d: number;
+}
+const IDENTITY: Cam = { a0: 0, a1: TAU, d: 0 };
+const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
 function sector(cx: number, cy: number, r0: number, r1: number, a0: number, a1: number) {
-  const full = a1 - a0 >= TAU - 1e-4;
-  if (full) a1 = a0 + TAU - 1e-4;
+  if (a1 - a0 >= TAU - 1e-4) a1 = a0 + TAU - 1e-4;
   const p = (r: number, a: number) => `${(cx + r * Math.sin(a)).toFixed(2)},${(cy - r * Math.cos(a)).toFixed(2)}`;
   const large = a1 - a0 > Math.PI ? 1 : 0;
   return `M${p(r1, a0)}A${r1},${r1} 0 ${large} 1 ${p(r1, a1)}L${p(r0, a1)}A${r0},${r0} 0 ${large} 0 ${p(r0, a0)}Z`;
 }
 function fill(a: Arc) {
   const k = a.node.kind;
-  if (k === "rest" || k === "small") return `hsl(${a.hue} 8% ${58 + a.depth * 4}%)`;
+  if (k === "rest" || k === "small") return `hsl(${a.hue} 8% ${60 + a.depth * 4}%)`;
   const light = 50 + (a.depth - 1) * 8;
   return k === "file" ? `hsl(${a.hue} 35% ${light + 6}%)` : `hsl(${a.hue} 68% ${light}%)`;
 }
 
 function Sunburst({
   view,
-  hover,
-  setHover,
-  open,
-  up,
-  home,
+  cam,
+  hot,
+  marked,
+  onHot,
+  onOpen,
+  onUp,
 }: {
   view: ViewNode;
-  hover: string | null;
-  setHover: (p: string | null) => void;
-  open: (n: ViewNode) => void;
-  up: (() => void) | null;
-  home: string;
+  cam: Cam;
+  hot: string | null;
+  marked: Set<string>;
+  onHot: (p: string | null) => void;
+  onOpen: (a: Arc) => void;
+  onUp: (() => void) | null;
 }) {
   const arcs = useMemo(() => layout(view), [view]);
+  const byPath = useMemo(() => new Map(arcs.map((a) => [a.node.path, a])), [arcs]);
   const S = 520,
     c = S / 2,
-    r0 = 92,
-    w = (c - r0 - 6) / RINGS;
-  const hovered = hover ? arcs.find((a) => a.node.path === hover)?.node : null;
-  const label = hovered ?? view;
+    r0 = 88,
+    w = (c - r0 - 4) / RINGS;
+  const wrap = useRef<HTMLDivElement>(null);
+  const [press, setPress] = useState<{ x: number; y: number; path: string | null; center: boolean } | null>(null);
+
+  const hit = (x: number, y: number) => {
+    const el = document.elementFromPoint(x, y) as Element | null;
+    return { path: el?.getAttribute("data-path") ?? null, center: !!el?.closest("[data-center]") };
+  };
+  const local = (e: RPointerEvent) => {
+    const r = wrap.current!.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const down = (e: RPointerEvent) => {
+    if (e.button !== 0) return;
+    try {
+      (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    } catch {}
+    const h = hit(e.clientX, e.clientY);
+    setPress({ ...local(e), ...h });
+    onHot(h.path);
+  };
+  const move = (e: RPointerEvent) => {
+    const h = hit(e.clientX, e.clientY);
+    if (press) setPress({ ...local(e), ...h });
+    if (press || e.pointerType === "mouse") onHot(h.path);
+  };
+  const upEv = (e: RPointerEvent) => {
+    if (!press) return;
+    const h = hit(e.clientX, e.clientY);
+    setPress(null);
+    if (e.pointerType !== "mouse") onHot(null);
+    if (h.center) onUp?.();
+    else if (h.path) {
+      const a = byPath.get(h.path);
+      if (a) onOpen(a);
+    }
+  };
+
+  const span = cam.a1 - cam.a0;
+  const hotArc = hot ? byPath.get(hot) : undefined;
+  const label = hotArc?.node ?? view;
+  const shown = press?.path ? byPath.get(press.path)?.node : null;
   return (
-    <svg className="du-sun" viewBox={`0 0 ${S} ${S}`} role="img" aria-label={`Disk usage of ${view.path}`} onMouseLeave={() => setHover(null)}>
-      {arcs.map((a) => (
-        <path
-          key={a.node.path}
-          d={sector(c, c, r0 + (a.depth - 1) * w + 1, r0 + a.depth * w, a.a0, a.a1)}
-          fill={fill(a)}
-          className={`du-arc${hover === a.node.path ? " hot" : ""}${a.node.kind === "dir" && a.node.hasChildren ? " dive" : ""}`}
-          onMouseEnter={() => setHover(a.node.path)}
-          onClick={() => open(a.node)}
-        >
-          <title>{`${a.node.name} — ${fmt(a.node.size)}`}</title>
-        </path>
-      ))}
-      <g className={`du-center${up ? " up" : ""}`} onClick={() => up?.()}>
-        <circle cx={c} cy={c} r={r0 - 3} />
-        <text x={c} y={c - 14} className="du-c-name">
-          {(label.name.length > 22 ? label.name.slice(0, 21) + "…" : label.name) || tilde(view.path, home)}
-        </text>
-        <text x={c} y={c + 14} className="du-c-size">
-          {fmt(label.size)}
-        </text>
-        {!hovered && up && (
-          <text x={c} y={c + 38} className="du-c-hint">
-            ↑ back
+    <div className="du-sunwrap" ref={wrap}>
+      <svg
+        className="du-sun"
+        viewBox={`0 0 ${S} ${S}`}
+        role="img"
+        aria-label={`Disk usage of ${view.path}`}
+        onPointerDown={down}
+        onPointerMove={move}
+        onPointerUp={upEv}
+        onPointerCancel={() => (setPress(null), onHot(null))}
+        onPointerLeave={(e) => e.pointerType === "mouse" && !press && onHot(null)}
+      >
+        <defs>
+          <pattern id="du-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <rect width="3" height="7" fill="rgba(0,0,0,.35)" />
+          </pattern>
+        </defs>
+        {arcs.map((a) => {
+          const d = a.depth - cam.d;
+          const t0 = ((a.a0 - cam.a0) / span) * TAU,
+            t1 = ((a.a1 - cam.a0) / span) * TAU;
+          const b0 = Math.max(0, t0),
+            b1 = Math.min(TAU, t1);
+          if (d <= 0.02 || d > RINGS + 0.98 || b1 - b0 < 0.002) return null;
+          const inner = Math.max(r0, r0 + (d - 1) * w) + 1;
+          const outer = Math.min(c - 2, r0 + d * w);
+          if (outer - inner < 0.5) return null;
+          const geo = sector(c, c, inner, outer, b0, b1);
+          const opacity = Math.min(1, d, RINGS + 1 - d);
+          return (
+            <g key={a.node.path} style={{ opacity }} className="du-arcg">
+              <path
+                d={geo}
+                fill={fill(a)}
+                data-path={a.node.path}
+                className={`du-arc${hot === a.node.path ? " hot" : ""}${a.node.kind === "dir" && a.node.hasChildren ? " dive" : ""}`}
+              />
+              {marked.has(a.node.path) && <path d={geo} fill="url(#du-hatch)" pointerEvents="none" />}
+            </g>
+          );
+        })}
+        <g className={`du-center${onUp ? " up" : ""}`} data-center>
+          <circle cx={c} cy={c} r={r0 - 3} />
+          <text x={c} y={c - 14} className="du-c-name">
+            {label.name.length > 20 ? label.name.slice(0, 19) + "…" : label.name}
           </text>
-        )}
-      </g>
-    </svg>
+          <text x={c} y={c + 14} className="du-c-size">
+            {fmt(label.size)}
+          </text>
+          {!hotArc && onUp && (
+            <text x={c} y={c + 40} className="du-c-hint">
+              ↑ back
+            </text>
+          )}
+        </g>
+      </svg>
+      {shown && press && (
+        <div className="du-tip" style={{ left: press.x, top: press.y }}>
+          <b>{shown.name}</b>
+          <span>
+            {fmt(shown.size)}
+            {shown.kind === "dir" && shown.hasChildren ? " · lift to open" : ""}
+          </span>
+        </div>
+      )}
+    </div>
   );
 }
 
 // ---- two-step confirm button ---------------------------------------------
-function Confirm({ label, confirm, onConfirm, danger, disabled, title }: {
+function Confirm({ label, confirm, onConfirm, danger, disabled, title, className = "" }: {
   label: string;
   confirm: string;
   onConfirm: () => void;
   danger?: boolean;
   disabled?: boolean;
   title?: string;
+  className?: string;
 }) {
   const [armed, arm] = useState(false);
   useEffect(() => {
@@ -146,7 +240,7 @@ function Confirm({ label, confirm, onConfirm, danger, disabled, title }: {
   }, [armed]);
   return (
     <button
-      className={armed ? (danger ? "danger armed" : "armed") : ""}
+      className={`${className}${armed ? (danger ? " danger armed" : " armed") : ""}`}
       disabled={disabled}
       title={title}
       onClick={(e) => {
@@ -162,105 +256,118 @@ function Confirm({ label, confirm, onConfirm, danger, disabled, title }: {
   );
 }
 
-// ---- status bar -----------------------------------------------------------
-function Status({ s, rpc, root, setRoot, act }: { s: State; rpc: Client; root: string; setRoot: (r: string) => void; act: (f: () => Promise<unknown>) => void }) {
+// ---- status ----------------------------------------------------------------
+function Status({ s, rpc, act }: { s: State; rpc: Client; act: Act }) {
   const busy = s.phase === "scanning" || s.phase === "cancelling";
   const p = s.progress;
-  return (
-    <div className={`du-status du-${s.phase}`} role="status" aria-live="polite">
+  const [editing, setEditing] = useState(false);
+  const [root, setRoot] = useState(s.root ? tilde(s.root, s.home) : "~");
+  if (editing && !busy)
+    return (
       <form
-        className="du-scanform"
+        className="du-status du-scanform"
         onSubmit={(e) => {
           e.preventDefault();
+          setEditing(false);
           act(() => rpc.call("scan", { root }));
         }}
       >
-        <input value={root} onChange={(e) => setRoot(e.target.value)} aria-label="Folder to scan" spellCheck={false} disabled={busy} />
+        <input autoFocus value={root} onChange={(e) => setRoot(e.target.value)} aria-label="Folder to scan" spellCheck={false} autoCapitalize="off" />
+        <button type="submit" className="primary">
+          Scan
+        </button>
+        <button type="button" onClick={() => setEditing(false)}>
+          Cancel
+        </button>
+      </form>
+    );
+  return (
+    <div className={`du-status du-${s.phase}`} role="status" aria-live="polite">
+      <div className="du-statusrow">
+        <div className="du-statustext">
+          {busy ? (
+            <>
+              <b>{s.phase === "cancelling" ? "Stopping…" : `Scanning ${tilde(s.scanning ?? "", s.home)}`}</b>
+              <span className="du-muted">
+                {p ? `${num(p.files)} files · ${fmt(p.bytes)} · ${dur(p.ms)}` : "starting…"}
+              </span>
+            </>
+          ) : s.phase === "starting" ? (
+            <span>Starting scanner…</span>
+          ) : s.phase === "error" ? (
+            <span className="du-err">{s.error}</span>
+          ) : s.last ? (
+            <>
+              <button className="link du-rootbtn" onClick={() => setEditing(true)} title="Scan another folder">
+                <span className={`du-dot ${s.last.cancelled ? "warn" : "ok"}`} />
+                {tilde(s.last.root, s.home)} ▾
+              </button>
+              <span className="du-muted">
+                {s.last.cancelled ? "stopped early" : ago(s.last.at)} · {fmt(s.last.bytes)}
+                {s.last.skipped > 0 && ` · ${s.last.skipped} not read`}
+              </span>
+            </>
+          ) : (
+            <span>
+              No scan yet.
+              {s.macos && " Privacy-protected macOS folders (Photos, Messages, Mail, Desktop, Documents, Downloads) are skipped."}
+            </span>
+          )}
+        </div>
         {busy ? (
-          <button type="button" onClick={() => act(() => rpc.call("cancel", null))} disabled={s.phase === "cancelling"}>
-            {s.phase === "cancelling" ? "Stopping…" : "Stop"}
+          <button onClick={() => act(() => rpc.call("cancel", null))} disabled={s.phase === "cancelling"}>
+            Stop
           </button>
         ) : (
-          <button type="submit" className="primary" disabled={s.phase === "starting" || s.phase === "error"}>
-            {s.root ? "Rescan" : "Scan"}
+          <button className={s.root ? "" : "primary"} disabled={s.phase === "starting" || s.phase === "error"} onClick={() => act(() => rpc.call("scan", { root: s.root ?? "~" }))}>
+            {s.root ? "Rescan" : "Scan home"}
           </button>
         )}
-      </form>
-      {busy ? (
+      </div>
+      {busy && (
         <>
-          <div className="du-bar" aria-hidden="true">
+          <div className="du-bar indeterminate" aria-hidden="true">
             <i />
           </div>
-          <p className="du-line">
-            <b>{s.phase === "cancelling" ? "Stopping scan of" : "Scanning"} {tilde(s.scanning ?? "", s.home)}</b>
-            {p ? (
-              <>
-                {" "}
-                · {num(p.files)} files · {num(p.dirs)} folders · {fmt(p.bytes)} · {dur(p.ms)}
-                {p.skipped > 0 && <> · {num(p.skipped)} skipped</>}
-              </>
-            ) : (
-              " · starting…"
-            )}
-          </p>
-          {p?.current && <p className="du-current" title={p.current}>{clip(tilde(p.current, s.home), 110)}</p>}
+          {p?.current && <p className="du-current">{clip(tilde(p.current, s.home), 80)}</p>}
         </>
-      ) : s.phase === "starting" ? (
-        <p className="du-line">Starting scanner…</p>
-      ) : s.phase === "error" ? (
-        <p className="du-line du-err">{s.error}</p>
-      ) : s.last ? (
-        <p className="du-line">
-          <span className={`du-dot ${s.last.cancelled ? "warn" : "ok"}`} />
-          {s.last.cancelled ? "Last scan stopped early" : "Scanned"} {tilde(s.last.root, s.home)} {ago(s.last.at)} · {num(s.last.files)} files ·{" "}
-          {fmt(s.last.bytes)} in {dur(s.last.ms)}
-          {s.last.skipped > 0 && <> · {num(s.last.skipped)} folders not read</>}
-        </p>
-      ) : (
-        <p className="du-line">
-          No scan yet.
-          {s.macos &&
-            " Privacy-protected macOS folders (Photos, Messages, Mail, Desktop, Documents, Downloads, app containers) are skipped; you can scan each one individually afterwards."}
-        </p>
       )}
     </div>
   );
 }
 
 // ---- list of the focused folder ------------------------------------------
-function Row({ n, s, max, hover, setHover, open, rpc, act, suggested }: {
+function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
   n: ViewNode;
   s: State;
   max: number;
-  hover: string | null;
-  setHover: (p: string | null) => void;
+  hot: boolean;
+  setHot: (p: string | null) => void;
   open: (n: ViewNode) => void;
+  act: Act;
   rpc: Client;
-  act: (f: () => Promise<unknown>) => void;
-  suggested: boolean;
+  inSet: Suggestion | undefined;
 }) {
   const real = n.kind === "dir" || n.kind === "file";
-  const busy = s.phase === "scanning";
+  const canDive = n.kind === "dir" && n.hasChildren;
   return (
     <li
-      className={`du-row du-k-${n.kind}${hover === n.path ? " hot" : ""}`}
-      onMouseEnter={() => setHover(n.path)}
-      onMouseLeave={() => setHover(null)}
-      onClick={() => open(n)}
+      className={`du-row du-k-${n.kind}${hot ? " hot" : ""}${inSet ? " inset" : ""}`}
+      onPointerEnter={(e) => e.pointerType === "mouse" && setHot(n.path)}
+      onPointerLeave={(e) => e.pointerType === "mouse" && setHot(null)}
     >
-      <span className="du-name" title={real ? n.path : n.name}>
-        {n.kind === "dir" ? "▸ " : ""}
+      <button className="link du-name" disabled={!canDive} onClick={() => open(n)} title={real ? n.path : n.name}>
         {n.name}
-        {suggested && <em className="du-tag">suggested</em>}
-      </span>
+        {canDive && <span className="du-chev">›</span>}
+      </button>
       {n.kind === "skipped" || n.kind === "error" ? (
         <span className="du-skip">
           <span className="du-reason">{n.reason}</span>
-          {n.kind === "skipped" && n.reason !== "Another volume" && (
+          {n.kind === "skipped" && n.reason !== "Another volume" && n.reason !== "Virtual filesystem" && (
             <Confirm
               label="Scan anyway"
-              confirm="macOS may prompt on the Mac — scan?"
-              disabled={busy}
+              confirm="May prompt on the Mac — scan?"
+              disabled={s.phase === "scanning"}
               title="Reading this folder can show a macOS permission dialog on the Mac's screen."
               onConfirm={() => act(() => rpc.call("allow", { path: n.path }))}
             />
@@ -268,78 +375,153 @@ function Row({ n, s, max, hover, setHover, open, rpc, act, suggested }: {
         </span>
       ) : (
         <>
-          <span className="du-size">{fmt(n.size)}</span>
-          <span className="du-meter">
-            <i style={{ width: `${Math.max(1, (n.size / Math.max(max, 1)) * 100)}%` }} />
+          <span className="du-size">
+            {fmt(n.size)}
+            <span className="du-meter">
+              <i style={{ width: `${Math.max(2, (n.size / Math.max(max, 1)) * 100)}%` }} />
+            </span>
           </span>
-          <span className="du-acts">
-            {real && (
-              <>
-                <Confirm label="Trash" confirm="Move to Trash?" disabled={busy} onConfirm={() => act(() => rpc.call("remove", { path: n.path, mode: "trash" }))} />
-                <Confirm label="Delete" confirm="Delete forever?" danger disabled={busy} onConfirm={() => act(() => rpc.call("remove", { path: n.path, mode: "delete" }))} />
-              </>
-            )}
-          </span>
+          {real ? (
+            <button
+              className={`du-mark${inSet ? " on" : ""}`}
+              aria-pressed={!!inSet}
+              aria-label={inSet ? `Remove ${n.name} from delete set` : `Add ${n.name} to delete set`}
+              title={inSet ? "In delete set — tap to remove" : "Add to delete set"}
+              disabled={inSet?.status === "removing" || inSet?.status === "queued"}
+              onClick={() => act(() => (inSet ? rpc.call("dismiss", { id: inSet.id }) : rpc.call("add", { path: n.path })))}
+            >
+              {inSet ? "✓" : "+"}
+            </button>
+          ) : (
+            <span />
+          )}
         </>
       )}
     </li>
   );
 }
 
-// ---- suggestions ----------------------------------------------------------
-function Suggestions({ items, s, rpc, act, show }: { items: Suggestion[]; s: State; rpc: Client; act: (f: () => Promise<unknown>) => void; show: (p: string) => void }) {
+// ---- delete set -------------------------------------------------------------
+function DeleteSet({ items, s, rpc, act, show }: { items: Suggestion[]; s: State; rpc: Client; act: Act; show: (p: string) => void }) {
   const nav = useBbNavigate();
-  const open = items.filter((i) => i.status === "open");
-  const done = items.filter((i) => i.status !== "open");
-  const [showDone, setShowDone] = useState(false);
-  if (!items.length)
-    return <p className="du-muted">No suggestions yet. Ask an agent to look at the scan: “find what I can delete in Disk Usage”.</p>;
-  const total = open.reduce((t, i) => t + i.size, 0);
+  const set = items.filter((i) => ACTIVE.has(i.status) || i.status === "failed");
+  const history = items.filter((i) => !ACTIVE.has(i.status) && i.status !== "failed");
+  const pending = set.filter((i) => i.status === "open");
+  const total = pending.reduce((t, i) => t + i.size, 0);
+  const job = s.job;
+  const running = !!job?.running;
+  const [showHistory, setShowHistory] = useState(false);
   return (
-    <>
-      {open.length > 0 && (
-        <p className="du-muted">
-          {open.length} suggestion{open.length === 1 ? "" : "s"} · {fmt(total)} · nothing is removed until you confirm.
+    <div className="du-set">
+      {job && (
+        <div className={`du-job${running ? "" : " done"}`} role="status" aria-live="polite">
+          <div className="du-jobline">
+            <b>
+              {running
+                ? `${job.mode === "trash" ? "Moving to Trash" : "Deleting"} ${Math.min(job.done + 1, job.total)} of ${job.total}`
+                : `${job.mode === "trash" ? "Moved to Trash" : "Deleted"} ${job.done - job.failed} of ${job.total}`}
+            </b>
+            <span className="du-muted">
+              {fmt(job.freed)} {job.mode === "trash" ? "moved" : "freed"}
+              {job.failed > 0 && ` · ${job.failed} failed`}
+            </span>
+            {running && (
+              <button onClick={() => act(() => rpc.call("stopRun", null))} className="du-small">
+                Stop
+              </button>
+            )}
+          </div>
+          <div className="du-bar" aria-hidden="true">
+            <i style={{ width: `${(job.total ? job.done / job.total : 1) * 100}%` }} />
+          </div>
+          {running && job.current && <p className="du-current">{clip(tilde(job.current, s.home), 80)}</p>}
+          {!running && job.mode === "trash" && <p className="du-muted du-note">Trash still uses the space until it is emptied.</p>}
+        </div>
+      )}
+      {set.length === 0 && !job ? (
+        <p className="du-empty">
+          Nothing to delete yet. Tap <span className="du-mark-demo">+</span> on a folder or file to add it here, or ask an agent to find what can go.
         </p>
-      )}
-      <ul className="du-sugs">
-        {open.map((i) => (
-          <li key={i.id} className="du-sug">
-            <div className="du-sug-head">
-              <button className="link du-path" onClick={() => show(i.path)} title="Show in chart">
-                {tilde(i.path, s.home)}
-              </button>
-              <span className="du-size">{fmt(i.size)}</span>
+      ) : (
+        <>
+          {pending.length > 0 && (
+            <div className="du-setsum">
+              <div>
+                <b>{fmt(total)}</b> <span className="du-muted">in {pending.length} item{pending.length === 1 ? "" : "s"}</span>
+              </div>
+              <div className="du-setacts">
+                <button className="link du-muted" disabled={running} onClick={() => act(() => rpc.call("clear", null))}>
+                  Clear list
+                </button>
+                <Confirm label="Move all to Trash" confirm={`Trash ${pending.length}?`} disabled={running} onConfirm={() => act(() => rpc.call("run", { mode: "trash" }))} />
+                <Confirm
+                  label="Delete all"
+                  confirm={`Delete ${fmt(total)} forever?`}
+                  danger
+                  className="primary"
+                  disabled={running}
+                  onConfirm={() => act(() => rpc.call("run", { mode: "delete" }))}
+                />
+              </div>
             </div>
-            <p className="du-why">{i.reason}</p>
-            <div className="du-sug-foot">
-              <button className="link du-from" onClick={() => nav.toThread(i.threadId, { split: true })}>
-                from <ThreadTitle threadId={i.threadId} />
-              </button>
-              <span>
-                <button onClick={() => act(() => rpc.call("dismiss", { id: i.id }))}>Dismiss</button>
-                <Confirm label="Trash" confirm="Move to Trash?" onConfirm={() => act(() => rpc.call("remove", { path: i.path, mode: "trash" }))} />
-                <Confirm label="Delete" confirm="Delete forever?" danger onConfirm={() => act(() => rpc.call("remove", { path: i.path, mode: "delete" }))} />
-              </span>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {done.length > 0 && (
-        <button className="link du-muted" onClick={() => setShowDone(!showDone)}>
-          {showDone ? "Hide" : "Show"} {done.length} handled
-        </button>
+          )}
+          <ul className="du-sugs">
+            {set.map((i) => (
+              <li key={i.id} className={`du-sug st-${i.status}`}>
+                <div className="du-sug-head">
+                  <button className="link du-itemname" onClick={() => show(i.path)} title={i.path}>
+                    <b>{i.path.slice(i.path.lastIndexOf("/") + 1)}</b>
+                    <span className="du-muted du-path">{tilde(parentOf(i.path), s.home)}</span>
+                  </button>
+                  <span className="du-size">{fmt(i.size)}</span>
+                  {i.status === "open" || i.status === "failed" ? (
+                    <button className="du-x" aria-label="Remove from delete set" disabled={running} onClick={() => act(() => rpc.call("dismiss", { id: i.id }))}>
+                      ×
+                    </button>
+                  ) : (
+                    <span className="du-st">{i.status === "removing" ? <i className="du-spin" /> : "queued"}</span>
+                  )}
+                </div>
+                {i.status === "failed" && <p className="du-err du-why">Failed: {i.error}</p>}
+                <p className="du-why">
+                  {i.reason}
+                  {i.threadId ? (
+                    <button className="link du-from" onClick={() => nav.toThread(i.threadId, { split: true })}>
+                      {" "}
+                      — <ThreadTitle threadId={i.threadId} />
+                    </button>
+                  ) : null}
+                </p>
+              </li>
+            ))}
+          </ul>
+          {!running && job && (
+            <button className="link du-muted" onClick={() => act(() => rpc.call("clear", null))}>
+              Dismiss
+            </button>
+          )}
+        </>
       )}
-      {showDone && (
-        <ul className="du-done">
-          {done.map((i) => (
-            <li key={i.id}>
-              <span className="du-path">{tilde(i.path, s.home)}</span> <span className="du-muted">{i.status} · {fmt(i.size)}</span>
-            </li>
-          ))}
-        </ul>
+      {history.length > 0 && (
+        <>
+          <button className="link du-muted du-histbtn" onClick={() => setShowHistory(!showHistory)}>
+            {showHistory ? "Hide" : "Show"} history ({history.length})
+          </button>
+          {showHistory && (
+            <ul className="du-done">
+              {history.map((i) => (
+                <li key={i.id}>
+                  <span className="du-path">{tilde(i.path, s.home)}</span>
+                  <span className="du-muted">
+                    {i.status} · {fmt(i.size)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
-    </>
+    </div>
   );
 }
 
@@ -348,140 +530,198 @@ function DiskUsage() {
   const rpc = useRpc<typeof contract>();
   const [s, setS] = useState<State | null>(null);
   const [view, setView] = useState<ViewNode | null>(null);
-  const [focus, setFocus] = useState<string | null>(null);
-  const [hover, setHover] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [sugs, setSugs] = useState<Suggestion[]>([]);
-  const [root, setRoot] = useState("~");
+  const [cam, setCam] = useState<Cam>(IDENTITY);
+  const [hot, setHot] = useState<string | null>(null);
+  const [items, setItems] = useState<Suggestion[]>([]);
   const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
-  const [tab, setTab] = useState<"folder" | "suggestions">("folder");
+  const [tab, setTab] = useState<"folder" | "set">("folder");
   const phase = useRef<string | null>(null);
+  const anim = useRef(0);
+  const crumbsRef = useRef<HTMLElement>(null);
+  const composer = useComposer();
+  /** Put a folder pill into the chat in view; its sizes travel with the message. */
+  const discuss = (n: ViewNode) => {
+    try {
+      composer.insert([{ provider: "folder", id: n.path, label: `${n.name || n.path} · ${fmt(n.size)}` }, " "], { at: "end" });
+      try {
+        composer.focus();
+      } catch {}
+      setMsg({ text: `Added ${n.name} to your message` });
+    } catch (e) {
+      setMsg({ text: String((e as Error).message ?? e), err: true });
+    }
+  };
 
+  const load = useCallback((p: string) => rpc.call("view", { path: p, depth: RINGS }), [rpc]);
   const refresh = useCallback(async () => {
     const st = await rpc.call("state", null);
     setS(st);
-    if (phase.current === null && st.root) setRoot(tilde(st.root, st.home));
-    // Reload the chart when a scan finishes.
-    if (phase.current !== st.phase && st.phase === "ready") setView(null);
+    const finished = phase.current !== null && phase.current !== st.phase && st.phase === "ready";
     phase.current = st.phase;
-    setSugs(await rpc.call("suggestions", null));
+    setItems(await rpc.call("suggestions", null));
+    return { st, finished };
   }, [rpc]);
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
-  useRealtime("state", refresh);
 
-  const target = focus ?? s?.root ?? null;
+  // First load, and reload the chart in place whenever a scan finishes or the
+  // tree changes (removals).
+  const reloadView = useCallback(
+    async (root: string | null, keep: string | null) => {
+      if (!root) return;
+      try {
+        setView(await load(keep ?? root));
+      } catch {
+        setView(await load(root));
+      }
+    },
+    [load],
+  );
+  const viewPath = useRef<string | null>(null);
+  viewPath.current = view?.path ?? null;
   useEffect(() => {
-    if (!target || !s?.root || view?.path === target) return;
-    let live = true;
-    rpc.call("view", { path: target, depth: RINGS }).then(
-      (v) => live && setView(v),
-      () => live && focus && setFocus(null),
-    );
-    return () => {
-      live = false;
-    };
-  }, [rpc, target, s?.root, view, focus]);
+    refresh().then(({ st }) => reloadView(st.root, null));
+  }, [refresh, reloadView]);
+  useRealtime(
+    "state",
+    useCallback(() => {
+      refresh().then(({ st, finished }) => {
+        if (finished) reloadView(st.root, viewPath.current);
+      });
+    }, [refresh, reloadView]),
+  );
 
-  const act = useCallback(
-    async (f: () => Promise<unknown>) => {
+  const animate = (from: Cam, to: Cam) =>
+    new Promise<void>((done) => {
+      const id = ++anim.current;
+      const t0 = performance.now();
+      const step = (now: number) => {
+        if (id !== anim.current) return done();
+        const t = ease(Math.min(1, (now - t0) / ANIM_MS));
+        setCam({ a0: lerp(from.a0, to.a0, t), a1: lerp(from.a1, to.a1, t), d: lerp(from.d, to.d, t) });
+        if (t < 1) requestAnimationFrame(step);
+        else done();
+      };
+      requestAnimationFrame(step);
+    });
+
+  /** Move the chart to `target`, animating when it is inside or above the current view. */
+  const go = async (target: string) => {
+    if (!view || target === view.path) return;
+    setHot(null);
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (within(target, view.path)) {
+      // Dive: zoom the current rings onto the target, then swap in fresh data.
+      const arc = layout(view).find((a) => a.node.path === target);
+      const next = load(target);
+      if (arc && !reduce) await animate(IDENTITY, { a0: arc.a0, a1: arc.a1, d: arc.depth });
+      const v = await next;
+      anim.current++;
+      setView(v);
+      setCam(IDENTITY);
+    } else {
+      const v = await load(target);
+      const arc = within(view.path, target) ? layout(v).find((a) => a.node.path === view.path) : undefined;
+      anim.current++;
+      setView(v);
+      if (arc && !reduce) {
+        const from = { a0: arc.a0, a1: arc.a1, d: arc.depth };
+        setCam(from);
+        await animate(from, IDENTITY);
+      } else setCam(IDENTITY);
+    }
+  };
+
+  const act: Act = useCallback(
+    async (f) => {
       setMsg(null);
       try {
         const r = (await f()) as { message?: string } | undefined;
         if (r?.message) setMsg({ text: r.message });
-        setView(null);
-        await refresh();
+        const { st } = await refresh();
+        if (st.root) reloadView(st.root, viewPath.current);
       } catch (e) {
         setMsg({ text: String((e as Error).message ?? e), err: true });
       }
     },
-    [refresh],
+    [refresh, reloadView],
   );
+  useEffect(() => {
+    if (!msg || msg.err) return;
+    const t = setTimeout(() => setMsg(null), 3000);
+    return () => clearTimeout(t);
+  }, [msg]);
 
-  const open = (n: ViewNode) => {
-    if (n.kind === "dir" && n.hasChildren) {
-      setFocus(n.path);
-      setView(null);
-      setHover(null);
-    } else setSelected(n.path);
-  };
   const scanRoot = view?.scanRoot ?? s?.root ?? null;
-  const up = view && scanRoot && view.path !== scanRoot ? () => (setFocus(parentOf(view.path)), setView(null), setHover(null)) : null;
+  const onUp = view && scanRoot && view.path !== scanRoot ? () => go(parentOf(view.path)) : null;
+  const open = (n: ViewNode) => {
+    if (n.kind === "dir" && n.hasChildren) go(n.path);
+  };
   const show = (p: string) => {
     setTab("folder");
-    setSelected(p);
-    setFocus(parentOf(p));
-    setView(null);
+    go(parentOf(p)).then(() => setHot(p));
   };
   const crumbs = useMemo(() => {
     if (!view || !scanRoot) return [];
     const out = [scanRoot];
-    let rest = view.path.slice(scanRoot.length).split("/").filter(Boolean);
     let cur = scanRoot;
-    for (const seg of rest) out.push((cur = cur === "/" ? "/" + seg : cur + "/" + seg));
+    for (const seg of view.path.slice(scanRoot.length).split("/").filter(Boolean)) out.push((cur = cur === "/" ? "/" + seg : cur + "/" + seg));
     return out;
   }, [view, scanRoot]);
+  useLayoutEffect(() => {
+    const el = crumbsRef.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, [crumbs]);
 
   if (!s) return <div className="du">Loading…</div>;
-  const openSugs = sugs.filter((x) => x.status === "open");
-  const suggestedPaths = new Set(openSugs.map((x) => x.path));
+  const active = items.filter((x) => ACTIVE.has(x.status));
+  const setByPath = new Map(active.map((x) => [x.path, x]));
+  const marked = new Set(setByPath.keys());
+  const setBytes = active.filter((x) => x.status === "open").reduce((t, x) => t + x.size, 0);
   const kids = view?.children ?? [];
   const max = kids.reduce((m, k) => Math.max(m, k.size), 0);
+  const stale = s.phase === "scanning" && s.scanning === s.root;
   return (
     <div className="du">
-      <header className="du-head">
-        <h1>Disk Usage</h1>
-      </header>
-      <Status s={s} rpc={rpc} root={root} setRoot={setRoot} act={act} />
+      <Status s={s} rpc={rpc} act={act} />
       {msg && (
         <p className={`du-msg${msg.err ? " du-err" : ""}`} role="alert">
           {msg.text}
         </p>
       )}
-      {view && s.root ? (
-        <div className={`du-main${s.phase === "scanning" && s.scanning === s.root ? " stale" : ""}`}>
+      {view && s.root && (
+        <div className={`du-main${stale ? " stale" : ""}`}>
           <div className="du-chart">
-            <nav className="du-crumbs" aria-label="Folder path">
+            <div className="du-chartbar">
+            <nav className="du-crumbs" aria-label="Folder path" ref={crumbsRef}>
               {crumbs.map((c, i) => (
-                <span key={c}>
-                  {i > 0 && <span className="du-sep">/</span>}
-                  <button className="link" disabled={c === view.path} onClick={() => (setFocus(c), setView(null))}>
+                <span key={c} className="du-crumb">
+                  {i > 0 && <span className="du-sep">›</span>}
+                  <button className="link" disabled={c === view.path} onClick={() => go(c)}>
                     {i === 0 ? tilde(c, s.home) : c.slice(c.lastIndexOf("/") + 1)}
                   </button>
                 </span>
               ))}
             </nav>
-            <Sunburst view={view} hover={hover ?? selected} setHover={setHover} open={open} up={up} home={s.home} />
+            <button className="du-ask" onClick={() => discuss(hot ? (view.children?.find((c) => c.path === hot) ?? view) : view)} title="Attach this folder's sizes to your message">
+              Ask agent
+            </button>
+            </div>
+            <Sunburst view={view} cam={cam} hot={hot} marked={marked} onHot={setHot} onOpen={(a) => open(a.node)} onUp={onUp} />
           </div>
           <section className="du-side">
             <div className="du-tabs" role="tablist">
               <button role="tab" aria-selected={tab === "folder"} onClick={() => setTab("folder")}>
-                This folder
+                {view.name || "Folder"} <span className="du-muted">{fmt(view.size)}</span>
               </button>
-              <button role="tab" aria-selected={tab === "suggestions"} onClick={() => setTab("suggestions")}>
-                Suggestions{openSugs.length > 0 && <span className="du-count">{openSugs.length}</span>}
+              <button role="tab" aria-selected={tab === "set"} onClick={() => setTab("set")}>
+                Delete set
+                {(active.length > 0 || s.job?.running) && <span className="du-count">{s.job?.running ? "…" : active.length}</span>}
               </button>
             </div>
             {tab === "folder" ? (
               <>
-                <p className="du-muted">
-                  {fmt(view.size)} · {num(view.files)} files
-                </p>
                 <ul className="du-list">
                   {kids.map((n) => (
-                    <Row
-                      key={n.path}
-                      n={n}
-                      s={s}
-                      max={max}
-                      hover={hover ?? selected}
-                      setHover={setHover}
-                      open={open}
-                      rpc={rpc}
-                      act={act}
-                      suggested={suggestedPaths.has(n.path)}
-                    />
+                    <Row key={n.path} n={n} s={s} max={max} hot={hot === n.path} setHot={setHot} open={open} act={act} rpc={rpc} inSet={setByPath.get(n.path)} />
                   ))}
                 </ul>
                 {s.allowed.length > 0 && (
@@ -494,13 +734,25 @@ function DiskUsage() {
                 )}
               </>
             ) : (
-              <Suggestions items={sugs} s={s} rpc={rpc} act={act} show={show} />
+              <DeleteSet items={items} s={s} rpc={rpc} act={act} show={show} />
             )}
           </section>
         </div>
-      ) : s.root && s.phase !== "scanning" ? (
-        <p className="du-muted">Loading chart…</p>
-      ) : null}
+      )}
+      {(active.length > 0 || s.job?.running) && tab === "folder" && (
+        <button className="du-setbar" onClick={() => setTab("set")}>
+          {s.job?.running ? (
+            <span>
+              {s.job.mode === "trash" ? "Moving to Trash" : "Deleting"} {Math.min(s.job.done + 1, s.job.total)}/{s.job.total} · {fmt(s.job.freed)}
+            </span>
+          ) : (
+            <span>
+              Delete set · {active.length} item{active.length === 1 ? "" : "s"} · <b>{fmt(setBytes)}</b>
+            </span>
+          )}
+          <span>Review ›</span>
+        </button>
+      )}
     </div>
   );
 }
@@ -509,7 +761,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "disk-usage",
     title: "Disk Usage",
-    icon: "PieChart01",
+    icon: "disk-usage-pie",
     path: "disk-usage",
     component: () => <DiskUsage />,
   });

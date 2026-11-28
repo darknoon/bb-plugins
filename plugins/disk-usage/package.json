@@ -10,7 +10,7 @@
     "name": "Disk Usage",
     "description": "DaisyDisk-style sunburst of disk usage with a fast Rust scanner, a cached CLI for agents, and cleanup suggestions you act on yourself.",
     "branding": {
-      "icon": "PieChart01"
+      "icon": "./icons/pie.svg"
     },
     "server": "./server.ts",
     "app": "./app.tsx",

@@ -30,6 +30,19 @@ const stateSchema = z.object({
   /** Privacy-guarded folders are skipped automatically only on macOS hosts. */
   macos: z.boolean(),
   allowed: z.array(z.string()),
+  /** The delete-set run in progress (or the last one, until dismissed). */
+  job: z
+    .object({
+      mode: z.enum(["trash", "delete"]),
+      total: z.number(),
+      done: z.number(),
+      failed: z.number(),
+      freed: z.number(),
+      bytes: z.number(),
+      current: z.string().nullable(),
+      running: z.boolean(),
+    })
+    .nullable(),
 });
 export type State = z.infer<typeof stateSchema>;
 const suggestionSchema = z.object({
@@ -39,7 +52,9 @@ const suggestionSchema = z.object({
   reason: z.string(),
   threadId: z.string(),
   at: z.number(),
-  status: z.enum(["open", "trashed", "deleted", "dismissed", "gone"]),
+  /** open = in the delete set; queued/removing while a run works through it. */
+  status: z.enum(["open", "queued", "removing", "trashed", "deleted", "failed", "dismissed", "gone"]),
+  error: z.string().nullable().optional(),
 });
 export type Suggestion = z.infer<typeof suggestionSchema>;
 const ok = z.object({ ok: z.boolean(), message: z.string().optional() });
@@ -53,8 +68,11 @@ export const contract = defineRpcContract({
   forget: { input: z.object({ path: z.string() }), output: ok },
   view: { input: z.object({ path: z.string(), depth: z.number().int().min(1).max(6) }), output: viewNode },
   suggestions: { input: z.null(), output: z.array(suggestionSchema) },
+  add: { input: z.object({ path: z.string(), reason: z.string().max(500).optional() }), output: ok },
   dismiss: { input: z.object({ id: z.string() }), output: ok },
-  remove: { input: z.object({ path: z.string(), mode: z.enum(["trash", "delete"]) }), output: ok },
+  clear: { input: z.null(), output: ok },
+  run: { input: z.object({ mode: z.enum(["trash", "delete"]) }), output: ok },
+  stopRun: { input: z.null(), output: ok },
 });
 
 /** Where the compiled Rust core lives, next to dist/ or the sources. */
@@ -73,6 +91,9 @@ export default function diskUsage(bb: BbPluginApi) {
        threadId TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL)`,
     `CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   ]);
+  // Added after the first release; migrate() does not re-run on existing databases here.
+  if (!(db.prepare("PRAGMA table_info(suggestions)").all() as { name: string }[]).some((c) => c.name === "error"))
+    db.exec("ALTER TABLE suggestions ADD COLUMN error TEXT");
   const getSetting = <T>(k: string, d: T): T => {
     const r = db.prepare("SELECT value FROM settings WHERE key=?").get(k) as { value: string } | undefined;
     return r ? JSON.parse(r.value) : d;
@@ -91,6 +112,7 @@ export default function diskUsage(bb: BbPluginApi) {
     home,
     macos: process.platform === "darwin",
     allowed: getSetting("allowed", [] as string[]),
+    job: null,
   };
   const publish = () => bb.realtime.publish("state", {});
 
@@ -234,9 +256,84 @@ export default function diskUsage(bb: BbPluginApi) {
 
   // ---- suggestions -------------------------------------------------------
   const suggestions = () =>
-    db.prepare("SELECT * FROM suggestions ORDER BY status='open' DESC, size DESC, at DESC LIMIT 500").all() as Suggestion[];
+    db
+      .prepare(
+        "SELECT * FROM suggestions ORDER BY status IN ('open','queued','removing') DESC, CASE WHEN status IN ('open','queued','removing') THEN size END DESC, at DESC LIMIT 500",
+      )
+      .all() as Suggestion[];
   const setStatus = (where: string, status: Suggestion["status"], ...args: unknown[]) =>
     db.prepare(`UPDATE suggestions SET status=? WHERE status='open' AND ${where}`).run(status, ...args);
+  const setItem = (id: string, status: Suggestion["status"], error: string | null = null) =>
+    db.prepare("UPDATE suggestions SET status=?, error=? WHERE id=?").run(status, error, id);
+  // A run interrupted by a restart leaves items queued; put them back in the set.
+  db.prepare("UPDATE suggestions SET status='open' WHERE status IN ('queued','removing')").run();
+
+  /** Add to the delete set (agents and the human both use this). */
+  async function addToSet(p: string, reason: string, threadId: string): Promise<string> {
+    if (!state.root) throw Error("No scan yet");
+    const bad = checkRemovable(p, state.root, home);
+    if (bad) throw Error(bad);
+    const size = await sizeOf(p);
+    if (size === null) throw Error("Not in the current scan");
+    const dup = db.prepare("SELECT id FROM suggestions WHERE path=? AND status='open'").get(p) as { id: string } | undefined;
+    if (dup) db.prepare("UPDATE suggestions SET reason=?, size=?, threadId=?, at=? WHERE id=?").run(reason, size, threadId, Date.now(), dup.id);
+    else db.prepare("INSERT INTO suggestions(id,path,size,reason,threadId,at,status) VALUES(?,?,?,?,?,?,?)").run(randomUUID(), p, size, reason, threadId, Date.now(), "open");
+    publish();
+    return fmtBytes(size);
+  }
+
+  async function removeOne(p: string, mode: "trash" | "delete"): Promise<number> {
+    if (!state.root) throw Error("No scan yet");
+    const bad = checkRemovable(p, state.root, home);
+    if (bad) throw Error(bad);
+    await lstat(p);
+    if (mode === "trash")
+      await new Promise<void>((res, rej) =>
+        execFile("/usr/bin/trash", [p], (err, _o, stderr) => (err ? rej(Error(stderr.trim() || err.message)) : res())),
+      );
+    else await rm(p, { recursive: true, force: false });
+    const freed = await call<{ removed: number }>({ cmd: "remove", path: p }).catch(() => ({ removed: 0 }));
+    bb.log.info(`${mode === "trash" ? "Trashed" : "Deleted"} ${p} (${fmtBytes(freed.removed)})`);
+    return freed.removed;
+  }
+
+  let stopRequested = false;
+  /** Work through the delete set one item at a time, publishing progress. */
+  async function runSet(mode: "trash" | "delete") {
+    // Parents first, so a child inside a removed folder is simply "gone".
+    const items = suggestions()
+      .filter((i) => i.status === "open")
+      .sort((a, b) => a.path.length - b.path.length);
+    for (const i of items) setItem(i.id, "queued");
+    stopRequested = false;
+    state.job = { mode, total: items.length, done: 0, failed: 0, freed: 0, bytes: items.reduce((t, i) => t + i.size, 0), current: null, running: true };
+    publish();
+    for (const i of items) {
+      if (stopRequested) {
+        setItem(i.id, "open");
+        continue;
+      }
+      state.job.current = i.path;
+      setItem(i.id, "removing");
+      publish();
+      try {
+        if (!existsSync(i.path)) setItem(i.id, "gone");
+        else {
+          state.job.freed += await removeOne(i.path, mode);
+          setItem(i.id, mode === "trash" ? "trashed" : "deleted");
+        }
+      } catch (e) {
+        state.job.failed++;
+        setItem(i.id, "failed", String((e as Error).message ?? e));
+      }
+      state.job.done++;
+      publish();
+    }
+    state.job.current = null;
+    state.job.running = false;
+    save();
+    publish();
+  }
 
   /** After a fresh scan, close suggestions whose path no longer exists. */
   function markGone() {
@@ -293,27 +390,29 @@ export default function diskUsage(bb: BbPluginApi) {
     },
     view: ({ path: p, depth }) => call<ViewNode>({ cmd: "view", path: p, depth, min_frac: 0.004 }),
     suggestions: () => suggestions(),
+    async add({ path: p, reason }) {
+      const size = await addToSet(p, reason?.trim() || "Added by you", "");
+      return { ok: true, message: `Added to delete set (${size})` };
+    },
     dismiss({ id }) {
-      setStatus("id=?", "dismissed", id);
+      db.prepare("UPDATE suggestions SET status='dismissed' WHERE id=? AND status IN ('open','failed')").run(id);
       publish();
       return { ok: true };
     },
-    async remove({ path: p, mode }) {
-      if (!state.root) throw Error("No scan yet");
-      const bad = checkRemovable(p, state.root, home);
-      if (bad) throw Error(bad);
-      await lstat(p); // throws if already gone
-      if (mode === "trash")
-        await new Promise<void>((res, rej) =>
-          execFile("/usr/bin/trash", [p], (err, _o, stderr) => (err ? rej(Error(stderr.trim() || err.message)) : res())),
-        );
-      else await rm(p, { recursive: true, force: false });
-      const freed = await call<{ removed: number }>({ cmd: "remove", path: p }).catch(() => ({ removed: 0 }));
-      setStatus("(path=? OR path LIKE ?)", mode === "trash" ? "trashed" : "deleted", p, p + "/%");
-      save();
-      bb.log.info(`${mode === "trash" ? "Trashed" : "Deleted"} ${p} (${fmtBytes(freed.removed)})`);
+    clear() {
+      db.prepare("UPDATE suggestions SET status='dismissed' WHERE status IN ('open','failed')").run();
+      if (state.job && !state.job.running) state.job = null;
       publish();
-      return { ok: true, message: `${mode === "trash" ? "Moved to Trash" : "Deleted"}: ${fmtBytes(freed.removed)}` };
+      return { ok: true };
+    },
+    run({ mode }) {
+      if (state.job?.running) throw Error("Already removing the delete set");
+      runSet(mode).catch((e) => bb.log.warn(`delete set run failed: ${e}`));
+      return { ok: true };
+    },
+    stopRun() {
+      stopRequested = true;
+      return { ok: true };
     },
   });
 
@@ -361,7 +460,7 @@ export default function diskUsage(bb: BbPluginApi) {
   bb.agents.registerTool({
     name: "disk_usage_suggest",
     description:
-      "Suggest files or folders the human could delete to free space. They appear in the Disk Usage panel where the human reviews them and moves them to Trash or deletes them. You cannot delete anything yourself. Give a specific reason (what it is, why it is safe, how to regenerate it).",
+      "Add files or folders to the human's delete set in the Disk Usage panel. The human reviews the set and removes everything in it (Trash or permanent) with one button; you cannot delete anything yourself. Give a specific reason (what it is, why it is safe, how to regenerate it).",
     presentation: { label: { pending: "Suggesting cleanup", completed: "Suggested cleanup" } },
     parameters: z.object({
       items: z
@@ -373,22 +472,67 @@ export default function diskUsage(bb: BbPluginApi) {
       needScan();
       const out: string[] = [];
       for (const it of items) {
-        const bad = checkRemovable(it.path, state.root!, home);
-        const size = bad ? null : await sizeOf(it.path);
-        if (bad || size === null) {
-          out.push(`skipped ${it.path}: ${bad ?? "not in the current scan"}`);
-          continue;
+        try {
+          out.push(`added ${it.path} (${await addToSet(it.path, it.reason, ctx.threadId)})`);
+        } catch (e) {
+          out.push(`skipped ${it.path}: ${(e as Error).message}`);
         }
-        const dup = db.prepare("SELECT id FROM suggestions WHERE path=? AND status='open'").get(it.path) as { id: string } | undefined;
-        if (dup) db.prepare("UPDATE suggestions SET reason=?, size=?, threadId=?, at=? WHERE id=?").run(it.reason, size, ctx.threadId, Date.now(), dup.id);
-        else
-          db.prepare("INSERT INTO suggestions VALUES(?,?,?,?,?,?,?)").run(randomUUID(), it.path, size, it.reason, ctx.threadId, Date.now(), "open");
-        out.push(`suggested ${it.path} (${fmtBytes(size)})`);
       }
       publish();
-      return out.join("\n") + "\nThe human acts on these in the Disk Usage panel.";
+      return out.join("\n") + "\nThe human reviews the delete set in the Disk Usage panel.";
     },
   });
+  // @-mention a folder: the agent gets its sizes from the cached scan, so a
+  // conversation about disk usage never needs its own rescan.
+  const ago = (t: number) => {
+    const m = Math.round((Date.now() - t) / 60000);
+    return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+  };
+  const tildeP = (p: string) => (p === home ? "~" : p.startsWith(home + "/") ? "~" + p.slice(home.length) : p);
+  bb.ui.registerMentionProvider({
+    id: "folder",
+    label: "Disk Usage",
+    async search({ query }) {
+      await syncFromCache();
+      if (!state.root) return [];
+      const q = query.trim();
+      if (q.startsWith("/") || q.startsWith("~")) {
+        const p = path.resolve(q.replace(/^~(?=$|\/)/, home));
+        const v = await call<ViewNode>({ cmd: "view", path: p, depth: 0, min_frac: 0 }).catch(() => null);
+        return v ? [{ id: p, title: tildeP(p), subtitle: fmtBytes(v.size) }] : [];
+      }
+      const v = await call<ViewNode>({ cmd: "view", path: state.root, depth: 2, min_frac: 0.002 });
+      const rows: ViewNode[] = [v];
+      for (const c of v.children ?? []) {
+        rows.push(c);
+        for (const g of c.children ?? []) rows.push(g);
+      }
+      return rows
+        .filter((n) => n.kind === "dir" && (!q || n.path.toLowerCase().includes(q.toLowerCase())))
+        .sort((a, b) => b.size - a.size)
+        .slice(0, 12)
+        .map((n) => ({ id: n.path, title: tildeP(n.path), subtitle: fmtBytes(n.size) }));
+    },
+    async resolve(p) {
+      await syncFromCache();
+      if (!state.root) return { context: "Disk Usage: no scan yet." };
+      const v = await call<ViewNode>({ cmd: "view", path: p, depth: 3, min_frac: 0.01 });
+      const top = await call<{ files: { path: string; size: number }[] }>({ cmd: "top", path: p, limit: 15 });
+      const inSet = suggestions().filter((i) => i.status === "open" && (i.path === p || i.path.startsWith(p + "/")));
+      return {
+        context: [
+          `The user attached ${tildeP(p)} from the Disk Usage panel. Sizes come from the cached scan of ${tildeP(state.root)} (${ago(v.scannedAt ?? 0)}); use them as-is and do not rescan unless the user asks. disk_usage_view reads deeper levels from the same cache.`,
+          outline(v),
+          top.files.length ? `Largest files:\n${top.files.map((f) => `${fmtBytes(f.size).padStart(9)}  ${f.path}`).join("\n")}` : "",
+          inSet.length ? `Already in the delete set:\n${inSet.map((i) => `${fmtBytes(i.size).padStart(9)}  ${i.path}`).join("\n")}` : "",
+          "To propose removals, add them to the user's delete set with disk_usage_suggest; the user removes them from the panel.",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      };
+    },
+  });
+
   // `bb disk-usage show|refresh|clear|list …` runs the cached diskscan CLI.
   bb.cli.register({
     name: "disk-usage",

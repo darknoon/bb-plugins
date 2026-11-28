@@ -242,11 +242,29 @@ impl Tree {
     }
 
     /// Replace the node at `path` (e.g. a skipped folder) with a new scan.
-    pub fn graft(&mut self, path: &str, mut raw: Raw) {
-        let Some(n) = self.find(path) else { return };
+    /// Returns false when neither `path` nor its parent is in the tree.
+    pub fn graft(&mut self, path: &str, mut raw: Raw) -> bool {
+        let Some(n) = self.find(path) else {
+            // A folder created since the scan: add it under its parent.
+            let (parent_path, name) = match path.rsplit_once('/') {
+                Some(("", n)) => ("/", n),
+                Some((p, n)) => (p, n),
+                None => return false,
+            };
+            let Some(parent) = self.find(parent_path) else { return false };
+            if self.nodes[parent as usize].kind != Kind::Dir {
+                return false;
+            }
+            raw.name = name.to_string();
+            let (ns, nf) = (raw.size, raw.files);
+            let id = self.push(raw, parent);
+            self.nodes[parent as usize].children.push(id);
+            self.adjust(parent, ns as i128, nf as i128);
+            return true;
+        };
         if n == 0 {
             *self = Tree::build(self.root.clone(), raw);
-            return;
+            return true;
         }
         let (old_size, old_files, parent) = {
             let node = &self.nodes[n as usize];
@@ -261,6 +279,7 @@ impl Tree {
             }
         }
         self.adjust(parent, ns as i128 - old_size as i128, nf as i128 - old_files as i128);
+        true
     }
 
     pub fn save(&self, file: &Path) -> std::io::Result<()> {
@@ -310,5 +329,8 @@ mod tests {
         t.graft("/r/Messages", Raw::dir("x".into(), vec![Raw::new("chat.db".into(), Kind::File, 50)]));
         assert_eq!(t.nodes[0].size, 155);
         assert_eq!(t.find("/r/Messages/chat.db").map(|n| t.nodes[n as usize].size), Some(50));
+        assert!(t.graft("/r/a/new", Raw::dir("x".into(), vec![Raw::new("f".into(), Kind::File, 7)])));
+        assert_eq!(t.nodes[0].size, 162);
+        assert!(!t.graft("/r/nope/deeper", Raw::dir("x".into(), vec![])));
     }
 }

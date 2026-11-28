@@ -243,11 +243,13 @@ pub fn refresh(path: &str, allow: Vec<String>) -> Result<Tree, String> {
     if let Some((root, file)) = covering(path) {
         if root != path {
             if let Ok(mut t) = Tree::load(&file) {
-                if t.find(path).is_some() {
-                    let raw = scan(path, allow)?;
-                    t.graft(path, raw);
-                    save(&t)?;
-                    return Ok(t);
+                let parent = path.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }).unwrap_or("/");
+                if t.find(path).is_some() || t.find(parent).is_some() {
+                    let raw = scan(path, allow.clone())?;
+                    if t.graft(path, raw) {
+                        save(&t)?;
+                        return Ok(t);
+                    }
                 }
             }
         }
