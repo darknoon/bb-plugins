@@ -237,13 +237,9 @@
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
-.du-arcg {
-  animation: du-in 0.3s ease-out;
-}
-@keyframes du-in {
-  from {
-    opacity: 0;
-  }
+.du-layer {
+  transform-box: view-box;
+  will-change: transform, opacity;
 }
 .du-arc {
   stroke: var(--background);
