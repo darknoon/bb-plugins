@@ -627,3 +627,66 @@
 .du-askto {
   font-weight: 600;
 }
+.du-scope {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 10px;
+  background: var(--accent);
+  margin-bottom: 8px;
+  max-width: 100%;
+}
+.du-scope button {
+  border: 0 !important;
+  background: transparent !important;
+  border-radius: 8px !important;
+  padding: 4px 12px !important;
+  color: var(--muted-foreground) !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.du-scope button[aria-pressed="true"] {
+  background: var(--background) !important;
+  color: var(--foreground) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  font-weight: 600;
+}
+.du-scanform {
+  margin-bottom: 8px;
+}
+.du-stalenote {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.du-toprow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.du-toprow .du-scope {
+  margin-bottom: 0;
+  min-width: 0;
+}
+.du-iconbtn {
+  margin-left: auto;
+  min-width: 34px;
+  height: 32px;
+  font-size: 15px !important;
+}
+.du-line {
+  margin: 6px 0 0;
+  font-size: 12px;
+  min-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.du-status .du-bar {
+  height: 3px;
+  margin-top: 6px;
+}
+.du-scanform {
+  margin: 8px 0 0;
+}

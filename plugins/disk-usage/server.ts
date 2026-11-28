@@ -1,5 +1,5 @@
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, statfsSync } from "node:fs";
 import { rm, lstat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +17,15 @@ const progressSchema = z.object({
   current: z.string().optional(),
   ms: z.number(),
 });
+/** What a running scan is expected to total, for a progress bar and time left. */
+const expectSchema = z.object({
+  /** "history": the last finished scan of this folder; "disk": the volume's used space. */
+  source: z.enum(["history", "disk"]),
+  bytes: z.number(),
+  files: z.number().nullable(),
+  ms: z.number().nullable(),
+});
+export type Expect = z.infer<typeof expectSchema>;
 export type Progress = z.infer<typeof progressSchema>;
 const stateSchema = z.object({
   phase: z.enum(["starting", "idle", "scanning", "cancelling", "ready", "error"]),
@@ -24,6 +33,7 @@ const stateSchema = z.object({
   /** Folder being scanned right now (differs from root while grafting a "Scan anyway"). */
   scanning: z.string().nullable(),
   progress: progressSchema.nullable(),
+  expect: expectSchema.nullable(),
   last: progressSchema.extend({ root: z.string(), at: z.number(), cancelled: z.boolean() }).nullable(),
   error: z.string().nullable(),
   home: z.string(),
@@ -63,6 +73,8 @@ const viewNode: z.ZodType<ViewNode> = z.any();
 export const contract = defineRpcContract({
   state: { input: z.null(), output: stateSchema },
   scan: { input: z.object({ root: z.string().min(1) }), output: ok },
+  /** Show a folder: switch to its saved scan if there is one, else scan it. */
+  open: { input: z.object({ root: z.string().min(1) }), output: ok },
   cancel: { input: z.null(), output: ok },
   allow: { input: z.object({ path: z.string() }), output: ok },
   forget: { input: z.object({ path: z.string() }), output: ok },
@@ -107,6 +119,7 @@ export default function diskUsage(bb: BbPluginApi) {
     root: null,
     scanning: null,
     progress: null,
+    expect: null,
     last: getSetting("last", null),
     error: null,
     home,
@@ -127,10 +140,15 @@ export default function diskUsage(bb: BbPluginApi) {
         )
       : Promise.resolve();
   async function load(root: string) {
-    const s = await call<{ root: string }>({ cmd: "load", file: cacheFile(root, home) });
+    const s = await call<{ root: string; size: number; files: number; scannedAt: number }>({ cmd: "load", file: cacheFile(root, home) });
     synced = Date.now();
     state.root = s.root;
     state.phase = "ready";
+    // The status line describes the scan on screen.
+    if (state.last?.root !== s.root) {
+      const h = history()[s.root];
+      state.last = { root: s.root, files: s.files, dirs: 0, bytes: s.size, skipped: h?.skipped ?? 0, ms: h?.ms ?? 0, cancelled: false, at: s.scannedAt };
+    }
   }
   /** Pick up a scan the CLI refreshed since we last loaded or saved. */
   async function syncFromCache() {
@@ -186,9 +204,11 @@ export default function diskUsage(bb: BbPluginApi) {
       const { files, dirs, bytes, skipped, ms, cancelled } = m;
       state.scanning = null;
       state.progress = null;
+      state.expect = null;
       if (!m.graft) {
         state.last = { root: m.root, files, dirs, bytes, skipped, ms, cancelled, at: Date.now() };
         setSetting("last", state.last);
+        if (!cancelled) setSetting("history", { ...history(), [m.root]: { bytes, files, ms, skipped } });
       }
       if (cancelled) state.phase = state.root ? "ready" : "idle";
       else {
@@ -350,11 +370,34 @@ export default function diskUsage(bb: BbPluginApi) {
     }
   }
 
-  async function startScan(root: string, graft = false) {
+  const history = () => {
+    const h = getSetting<Record<string, { bytes: number; files: number; ms: number; skipped?: number }>>("history", {});
+    // Seed from the last scan recorded before history existed.
+    if (state.last && !state.last.cancelled && !h[state.last.root]) h[state.last.root] = { bytes: state.last.bytes, files: state.last.files, ms: state.last.ms };
+    return h;
+  };
+  function expectFor(root: string): Expect | null {
+    const h = history()[root];
+    if (h) return { source: "history", bytes: h.bytes, files: h.files, ms: h.ms };
+    // A whole-volume scan: the volume's used space (APFS reports the container).
+    try {
+      const st = statSync(root);
+      const parent = statSync(path.dirname(root));
+      if (root === "/" || st.dev !== parent.dev) {
+        const fs = statfsSync(root);
+        return { source: "disk", bytes: (fs.blocks - fs.bfree) * fs.bsize, files: null, ms: null };
+      }
+    } catch {}
+    return null;
+  }
+
+  async function startScan(root: string, graft = false, by = "panel") {
     const norm = path.resolve(root.replace(/^~(?=$|\/)/, home));
+    bb.log.info(`${graft ? "Scan anyway" : "Scan"} of ${norm} started from ${by}`);
     await call({ cmd: "scan", root: norm, home, allow: state.allowed, graft });
     state.phase = "scanning";
     state.scanning = norm;
+    state.expect = graft ? null : expectFor(norm);
     publish();
     return norm;
   }
@@ -367,6 +410,19 @@ export default function diskUsage(bb: BbPluginApi) {
     },
     async scan({ root }) {
       await startScan(root);
+      return { ok: true };
+    },
+    async open({ root }) {
+      const norm = path.resolve(root.replace(/^~(?=$|\/)/, home));
+      if (state.phase === "scanning" || state.phase === "cancelling") throw Error("A scan is running");
+      if (norm === state.root) return { ok: true };
+      if (existsSync(cacheFile(norm, home))) {
+        await load(norm);
+        bb.log.info(`Switched to saved scan of ${norm}`);
+        publish();
+        return { ok: true };
+      }
+      await startScan(norm);
       return { ok: true };
     },
     async cancel() {
@@ -426,9 +482,9 @@ export default function diskUsage(bb: BbPluginApi) {
       "Start a Disk Usage scan of a folder (default: home). Privacy-protected macOS folders (Photos, Messages, Mail, Desktop, Documents, Downloads, app containers…) are skipped; only the human can allow them from the Disk Usage panel. Returns immediately; poll disk_usage_view until the scan is done.",
     presentation: { label: { pending: "Starting disk scan", completed: "Started disk scan" } },
     parameters: z.object({ root: z.string().optional().describe("Absolute folder to scan; ~ allowed. Default: home.") }),
-    async execute({ root }) {
+    async execute({ root }, ctx) {
       if (state.phase === "scanning") return `A scan of ${state.scanning} is already running.`;
-      const r = await startScan(root ?? home);
+      const r = await startScan(root ?? home, false, `agent thread ${ctx.threadId}`);
       return `Scanning ${r}. The human can watch progress in the Disk Usage panel.`;
     },
   });

@@ -257,80 +257,105 @@ function Confirm({ label, confirm, onConfirm, danger, disabled, title, className
 }
 
 // ---- status ----------------------------------------------------------------
+/** Fraction done and time left, from the last scan of this folder or the disk's used space. */
+function estimate(s: State): { frac: number; left: number | null } | null {
+  const p = s.progress,
+    e = s.expect;
+  if (!p || !e) return null;
+  // With a previous scan: files done vs. last time, and that scan's duration
+  // (bytes run ahead early because big files come first). Otherwise
+  // extrapolate from bytes against the disk's used space.
+  if (e.files && e.ms) {
+    const frac = Math.min(0.99, p.files / e.files);
+    return { frac, left: Math.max(1000, (1 - frac) * e.ms) };
+  }
+  const frac = Math.min(0.99, Math.max(0, p.bytes / e.bytes));
+  const left = frac > 0.03 && p.ms > 1500 ? Math.max(1000, (p.ms * (1 - frac)) / frac) : null;
+  return { frac, left };
+}
+
 function Status({ s, rpc, act }: { s: State; rpc: Client; act: Act }) {
   const busy = s.phase === "scanning" || s.phase === "cancelling";
   const p = s.progress;
-  const [editing, setEditing] = useState(false);
-  const [root, setRoot] = useState(s.root ? tilde(s.root, s.home) : "~");
-  if (editing && !busy)
-    return (
-      <form
-        className="du-status du-scanform"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setEditing(false);
-          act(() => rpc.call("scan", { root }));
-        }}
-      >
-        <input autoFocus value={root} onChange={(e) => setRoot(e.target.value)} aria-label="Folder to scan" spellCheck={false} autoCapitalize="off" />
-        <button type="submit" className="primary">
-          Scan
-        </button>
-        <button type="button" onClick={() => setEditing(false)}>
-          Cancel
-        </button>
-      </form>
-    );
+  const [custom, setCustom] = useState(false);
+  const [folder, setFolder] = useState("");
+  const est = estimate(s);
+  const current = s.root;
+  const scopes = [
+    { label: "Home", root: s.home },
+    { label: "Whole Mac", root: "/" },
+  ];
+  const isCustom = !!current && !scopes.some((x) => x.root === current);
+  const off = busy || s.phase === "starting" || s.phase === "error";
+  const where = (r: string) => (r === "/" ? "whole Mac" : tilde(r, s.home));
   return (
     <div className={`du-status du-${s.phase}`} role="status" aria-live="polite">
-      <div className="du-statusrow">
-        <div className="du-statustext">
-          {busy ? (
-            <>
-              <b>{s.phase === "cancelling" ? "Stopping…" : `Scanning ${tilde(s.scanning ?? "", s.home)}`}</b>
-              <span className="du-muted">
-                {p ? `${num(p.files)} files · ${fmt(p.bytes)} · ${dur(p.ms)}` : "starting…"}
-              </span>
-            </>
-          ) : s.phase === "starting" ? (
-            <span>Starting scanner…</span>
-          ) : s.phase === "error" ? (
-            <span className="du-err">{s.error}</span>
-          ) : s.last ? (
-            <>
-              <button className="link du-rootbtn" onClick={() => setEditing(true)} title="Scan another folder">
-                <span className={`du-dot ${s.last.cancelled ? "warn" : "ok"}`} />
-                {tilde(s.last.root, s.home)} ▾
-              </button>
-              <span className="du-muted">
-                {s.last.cancelled ? "stopped early" : ago(s.last.at)} · {fmt(s.last.bytes)}
-                {s.last.skipped > 0 && ` · ${s.last.skipped} not read`}
-              </span>
-            </>
-          ) : (
-            <span>
-              No scan yet.
-              {s.macos && " Privacy-protected macOS folders (Photos, Messages, Mail, Desktop, Documents, Downloads) are skipped."}
-            </span>
-          )}
+      <div className="du-toprow">
+        <div className="du-scope" role="group" aria-label="What to show">
+          {scopes.map((x) => (
+            <button key={x.root} aria-pressed={current === x.root && !custom} disabled={off} onClick={() => (setCustom(false), act(() => rpc.call("open", { root: x.root })))}>
+              {x.label}
+            </button>
+          ))}
+          <button aria-pressed={custom || isCustom} disabled={off} onClick={() => (setFolder(isCustom ? tilde(current!, s.home) : "~/"), setCustom(!custom))}>
+            {isCustom && !custom ? clip(tilde(current!, s.home), 16) : "Folder…"}
+          </button>
         </div>
         {busy ? (
-          <button onClick={() => act(() => rpc.call("cancel", null))} disabled={s.phase === "cancelling"}>
+          <button className="du-iconbtn" onClick={() => act(() => rpc.call("cancel", null))} disabled={s.phase === "cancelling"} title="Stop scan">
             Stop
           </button>
         ) : (
-          <button className={s.root ? "" : "primary"} disabled={s.phase === "starting" || s.phase === "error"} onClick={() => act(() => rpc.call("scan", { root: s.root ?? "~" }))}>
-            {s.root ? "Rescan" : "Scan home"}
-          </button>
+          current && (
+            <button className="du-iconbtn" aria-label="Rescan" title={`Rescan ${where(current)}`} disabled={off} onClick={() => act(() => rpc.call("scan", { root: current }))}>
+              ↻
+            </button>
+          )
         )}
       </div>
+      {custom && !busy && (
+        <form
+          className="du-scanform"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setCustom(false);
+            act(() => rpc.call("open", { root: folder }));
+          }}
+        >
+          <input autoFocus value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="Folder to show" spellCheck={false} autoCapitalize="off" />
+          <button type="submit" className="primary">
+            Show
+          </button>
+        </form>
+      )}
+      <p className="du-line du-muted">
+        {busy ? (
+          s.phase === "cancelling" ? (
+            "Stopping…"
+          ) : (
+            <>
+              Scanning {where(s.scanning ?? "")}
+              {p && ` · ${fmt(p.bytes)}${s.expect ? ` of ${s.expect.source === "disk" ? "≈" : "~"}${fmt(s.expect.bytes)}` : ""}`}
+              {est?.left != null ? ` · about ${dur(est.left)} left` : p ? ` · ${dur(p.ms)}` : ""}
+            </>
+          )
+        ) : s.phase === "starting" ? (
+          "Starting scanner…"
+        ) : s.phase === "error" ? (
+          <span className="du-err">{s.error}</span>
+        ) : s.last && s.last.root === current ? (
+          <>
+            {s.last.cancelled ? "Stopped early" : `Scanned ${ago(s.last.at)}`}
+            {s.last.skipped > 0 && ` · ${s.last.skipped} folders not read`}
+          </>
+        ) : !current ? (
+          `Nothing scanned yet.${s.macos ? " Privacy-protected folders (Photos, Messages, Mail, Desktop, Documents, Downloads) are skipped." : ""}`
+        ) : null}
+      </p>
       {busy && (
-        <>
-          <div className="du-bar indeterminate" aria-hidden="true">
-            <i />
-          </div>
-          {p?.current && <p className="du-current">{clip(tilde(p.current, s.home), 80)}</p>}
-        </>
+        <div className={`du-bar${est ? "" : " indeterminate"}`} aria-hidden="true" title={p?.current}>
+          <i style={est ? { width: `${est.frac * 100}%` } : undefined} />
+        </div>
       )}
     </div>
   );
@@ -649,12 +674,14 @@ function DiskUsage() {
         const r = (await f()) as { message?: string } | undefined;
         if (r?.message) setMsg({ text: r.message });
         const { st } = await refresh();
-        if (st.root) reloadView(st.root, viewPath.current);
+        // Keep the current folder unless the scan on screen changed (scope switch).
+        const keep = viewPath.current && st.root && within(viewPath.current, st.root) && view?.scanRoot === st.root ? viewPath.current : null;
+        if (st.root) reloadView(st.root, keep);
       } catch (e) {
         setMsg({ text: String((e as Error).message ?? e), err: true });
       }
     },
-    [refresh, reloadView],
+    [refresh, reloadView, view?.scanRoot],
   );
   useEffect(() => {
     if (!msg || msg.err) return;
@@ -690,7 +717,7 @@ function DiskUsage() {
   const setBytes = active.filter((x) => x.status === "open").reduce((t, x) => t + x.size, 0);
   const kids = view?.children ?? [];
   const max = kids.reduce((m, k) => Math.max(m, k.size), 0);
-  const stale = s.phase === "scanning" && s.scanning === s.root;
+  const stale = s.phase === "scanning" && (s.scanning === s.root || !within(s.scanning ?? "", s.root ?? "\0"));
   return (
     <div className="du">
       <Status s={s} rpc={rpc} act={act} />
@@ -701,6 +728,7 @@ function DiskUsage() {
       )}
       {view && s.root && (
         <div className={`du-main${stale ? " stale" : ""}`}>
+
           <div className="du-chart">
             <div className="du-chartbar">
             <nav className="du-crumbs" aria-label="Folder path" ref={crumbsRef}>
@@ -719,7 +747,7 @@ function DiskUsage() {
                   Add to <span className="du-askto"><ThreadTitle threadId={chatThread} /></span>
                 </>
               ) : (
-                "New chat about this"
+                "Ask in new chat"
               )}
             </button>
             </div>
