@@ -540,13 +540,25 @@ function DiskUsage() {
   const crumbsRef = useRef<HTMLElement>(null);
   const composer = useComposer();
   /** Put a folder pill into the chat in view; its sizes travel with the message. */
+  const pageNav = useBbNavigate();
+  const chatThread = composer.scope.kind === "thread" ? composer.scope.threadId : null;
+  /**
+   * Beside a thread: add a folder pill to that thread's message box.
+   * Full screen (phone): start a new chat with the pill already in it.
+   */
   const discuss = (n: ViewNode) => {
     try {
-      composer.insert([{ provider: "folder", id: n.path, label: `${n.name || n.path} · ${fmt(n.size)}` }, " "], { at: "end" });
-      try {
-        composer.focus();
-      } catch {}
-      setMsg({ text: `Added ${n.name} to your message` });
+      const pill = { provider: "folder", id: n.path, label: `${n.name || n.path} · ${fmt(n.size)}` };
+      if (chatThread) {
+        composer.insert([pill, " "], { at: "end" });
+        try {
+          composer.focus();
+        } catch {}
+        setMsg({ text: `Added ${n.name} to the message box of the chat next to this panel` });
+      } else {
+        composer.insert([pill, " What can I safely delete here?"], { at: "end" });
+        pageNav.toCompose({ focusPrompt: true });
+      }
     } catch (e) {
       setMsg({ text: String((e as Error).message ?? e), err: true });
     }
@@ -701,8 +713,14 @@ function DiskUsage() {
                 </span>
               ))}
             </nav>
-            <button className="du-ask" onClick={() => discuss(hot ? (view.children?.find((c) => c.path === hot) ?? view) : view)} title="Attach this folder's sizes to your message">
-              Ask agent
+            <button className="du-ask" onClick={() => discuss(hot ? (view.children?.find((c) => c.path === hot) ?? view) : view)} title={chatThread ? "Add this folder (with its sizes) to the message box of the chat beside this panel" : "Start a new chat with this folder attached"}>
+              {chatThread ? (
+                <>
+                  Add to <span className="du-askto"><ThreadTitle threadId={chatThread} /></span>
+                </>
+              ) : (
+                "New chat about this"
+              )}
             </button>
             </div>
             <Sunburst view={view} cam={cam} hot={hot} marked={marked} onHot={setHot} onOpen={(a) => open(a.node)} onUp={onUp} />

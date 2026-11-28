@@ -619,3 +619,11 @@
   white-space: nowrap;
   font-weight: 600;
 }
+.du-ask {
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.du-askto {
+  font-weight: 600;
+}
