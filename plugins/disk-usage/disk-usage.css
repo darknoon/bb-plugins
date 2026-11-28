@@ -246,14 +246,17 @@
   }
 }
 .du-arc {
-  stroke: var(--background);
-  stroke-width: 1;
   transition: fill 0.35s;
 }
 .du-arc.hot {
   filter: brightness(1.15) saturate(1.1);
+}
+/* Hover outline: drawn just outside the segment, rounded corners. */
+.du-hotline {
+  fill: none;
   stroke: var(--foreground);
-  stroke-width: 1.5;
+  stroke-width: 2;
+  stroke-linejoin: round;
 }
 .du-arc.dive {
   cursor: pointer;
@@ -692,7 +695,6 @@
 }
 .du-arc.free {
   fill: color-mix(in srgb, var(--muted-foreground) 14%, transparent);
-  stroke-dasharray: 3 3;
 }
 .du-k-free .du-name {
   color: var(--muted-foreground);

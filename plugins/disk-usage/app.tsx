@@ -77,12 +77,30 @@ const IDENTITY: Cam = { a0: 0, a1: TAU, d: 0 };
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-function sector(cx: number, cy: number, r0: number, r1: number, a0: number, a1: number) {
-  if (a1 - a0 >= TAU - 1e-4) a1 = a0 + TAU - 1e-4;
+/**
+ * Ring segment whose straight edges are moved `pad` units inward (outward when
+ * negative), parallel to the original edge, so every gap has the same width at
+ * any radius.
+ */
+function sector(cx: number, cy: number, r0: number, r1: number, a0: number, a1: number, pad = 0) {
+  if (a1 - a0 >= TAU - 1e-4) {
+    a1 = a0 + TAU - 1e-4;
+    pad = 0;
+  }
   const p = (r: number, a: number) => `${(cx + r * Math.sin(a)).toFixed(2)},${(cy - r * Math.cos(a)).toFixed(2)}`;
-  const large = a1 - a0 > Math.PI ? 1 : 0;
-  return `M${p(r1, a0)}A${r1},${r1} 0 ${large} 1 ${p(r1, a1)}L${p(r0, a1)}A${r0},${r0} 0 ${large} 0 ${p(r0, a0)}Z`;
+  const edge = (r: number) => {
+    const d = Math.asin(Math.max(-1, Math.min(1, pad / Math.max(r, 1e-3))));
+    const m = (a0 + a1) / 2;
+    return a1 - a0 - 2 * d > 0 ? [a0 + d, a1 - d] : [m, m];
+  };
+  const [o0, o1] = edge(r1);
+  const [i0, i1] = edge(r0);
+  const lo = o1 - o0 > Math.PI ? 1 : 0;
+  const li = i1 - i0 > Math.PI ? 1 : 0;
+  return `M${p(r1, o0)}A${r1},${r1} 0 ${lo} 1 ${p(r1, o1)}L${p(r0, i1)}A${r0},${r0} 0 ${li} 0 ${p(r0, i0)}Z`;
 }
+/** Gap between segments, in chart units (the chart is 520 wide). */
+const GAP = 2;
 function fill(a: Arc) {
   const k = a.node.kind;
   if (k === "free") return "hsl(220 10% 90%)";
@@ -155,6 +173,7 @@ function Sunburst({
   const hotArc = hot ? byPath.get(hot) : undefined;
   const label = hotArc?.node ?? view;
   const shown = press?.path ? byPath.get(press.path)?.node : null;
+  let hotGeo: string | null = null;
   return (
     <div className="du-sunwrap" ref={wrap}>
       <svg
@@ -180,10 +199,11 @@ function Sunburst({
           const b0 = Math.max(0, t0),
             b1 = Math.min(TAU, t1);
           if (d <= 0.02 || d > RINGS + 0.98 || b1 - b0 < 0.002) return null;
-          const inner = Math.max(r0, r0 + (d - 1) * w) + 1;
-          const outer = Math.min(c - 2, r0 + d * w);
+          const inner = Math.max(r0, r0 + (d - 1) * w) + GAP / 2;
+          const outer = Math.min(c - 4, r0 + d * w - GAP / 2);
           if (outer - inner < 0.5) return null;
-          const geo = sector(c, c, inner, outer, b0, b1);
+          const geo = sector(c, c, inner, outer, b0, b1, GAP / 2);
+          if (hot === a.node.path) hotGeo = sector(c, c, inner - 1.5, outer + 1.5, b0, b1, GAP / 2 - 1.5);
           const opacity = Math.min(1, d, RINGS + 1 - d);
           return (
             <g key={a.node.path} style={{ opacity }} className="du-arcg">
@@ -197,6 +217,7 @@ function Sunburst({
             </g>
           );
         })}
+        {hotGeo && <path d={hotGeo} className="du-hotline" pointerEvents="none" />}
         <g className={`du-center${onUp ? " up" : ""}`} data-center>
           <circle cx={c} cy={c} r={r0 - 3} />
           <text x={c} y={c - 14} className="du-c-name">
