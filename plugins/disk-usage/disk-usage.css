@@ -1,0 +1,382 @@
+.du {
+  height: 100%;
+  overflow: auto;
+  padding: clamp(12px, 3vw, 28px);
+  color: var(--foreground);
+  font-size: 13px;
+}
+.du h1 {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0 0 12px;
+}
+.du button {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: inherit;
+  padding: 4px 9px;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.du button:hover:not(:disabled) {
+  background: var(--accent);
+}
+.du button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.du button.primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: transparent;
+}
+.du button.armed {
+  background: var(--accent);
+  border-color: var(--foreground);
+}
+.du button.danger.armed {
+  background: var(--destructive);
+  color: white;
+  border-color: transparent;
+}
+.du button.link {
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: left;
+}
+.du button.link:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+.du-muted {
+  color: var(--muted-foreground);
+}
+.du-err {
+  color: var(--destructive);
+}
+
+/* status */
+.du-status {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  background: var(--card);
+}
+.du-scanform {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.du-scanform input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: inherit;
+  padding: 4px 8px;
+  font: 12px ui-monospace, monospace;
+}
+.du-line {
+  margin: 0;
+}
+.du-current {
+  margin: 4px 0 0;
+  font: 11px ui-monospace, monospace;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.du-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  vertical-align: 0;
+}
+.du-dot.ok {
+  background: var(--success);
+}
+.du-dot.warn {
+  background: var(--warning);
+}
+.du-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+.du-bar i {
+  display: block;
+  height: 100%;
+  width: 30%;
+  border-radius: 2px;
+  background: var(--primary);
+  animation: du-slide 1.3s ease-in-out infinite;
+}
+.du-cancelling .du-bar i {
+  background: var(--warning);
+}
+@keyframes du-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+.du-msg {
+  margin: -6px 0 12px;
+}
+
+/* layout */
+.du-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  align-items: flex-start;
+}
+.du-main.stale .du-chart {
+  opacity: 0.45;
+}
+.du-chart {
+  flex: 1 1 360px;
+  max-width: 560px;
+  transition: opacity 0.2s;
+}
+.du-side {
+  flex: 1 1 340px;
+  min-width: 0;
+}
+.du-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  font: 12px ui-monospace, monospace;
+  margin-bottom: 6px;
+}
+.du-crumbs button:disabled {
+  opacity: 1;
+  font-weight: 600;
+}
+.du-sep {
+  color: var(--muted-foreground);
+  margin: 0 2px;
+}
+
+/* sunburst */
+.du-sun {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.du-arc {
+  stroke: var(--background);
+  stroke-width: 1;
+  transition: opacity 0.1s;
+}
+.du-sun:hover .du-arc {
+  opacity: 0.8;
+}
+.du-sun:hover .du-arc.hot,
+.du-arc.hot {
+  opacity: 1;
+  filter: brightness(1.12);
+}
+.du-arc.dive {
+  cursor: pointer;
+}
+.du-center circle {
+  fill: var(--card);
+  stroke: var(--border);
+}
+.du-center.up {
+  cursor: pointer;
+}
+.du-center.up:hover circle {
+  fill: var(--accent);
+}
+.du-center text {
+  text-anchor: middle;
+  dominant-baseline: middle;
+  fill: var(--foreground);
+  pointer-events: none;
+}
+.du-c-name {
+  font-size: 15px;
+  font-weight: 600;
+}
+.du-c-size {
+  font-size: 20px;
+}
+.du-c-hint {
+  font-size: 11px;
+  fill: var(--muted-foreground) !important;
+}
+
+/* tabs + list */
+.du-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+.du-tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  padding: 6px 8px;
+}
+.du-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--foreground);
+  font-weight: 600;
+}
+.du-count {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 11px;
+}
+.du-list,
+.du-sugs,
+.du-done {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.du-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px 60px auto;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  cursor: default;
+  min-height: 28px;
+}
+.du-row.hot {
+  background: var(--accent);
+}
+.du-k-dir {
+  cursor: pointer;
+}
+.du-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.du-k-rest .du-name,
+.du-k-small .du-name,
+.du-k-skipped .du-name,
+.du-k-error .du-name {
+  color: var(--muted-foreground);
+}
+.du-size {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.du-meter {
+  height: 5px;
+  background: var(--accent);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.du-meter i {
+  display: block;
+  height: 100%;
+  background: var(--muted-foreground);
+}
+.du-acts {
+  display: flex;
+  gap: 4px;
+  visibility: hidden;
+}
+.du-row.hot .du-acts,
+.du-acts:has(.armed) {
+  visibility: visible;
+}
+@media (hover: none) {
+  .du-acts {
+    visibility: visible;
+  }
+}
+.du-acts button,
+.du-skip button,
+.du-sug button:not(.link) {
+  font-size: 11px;
+  padding: 2px 7px;
+}
+.du-skip {
+  grid-column: 2 / -1;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.du-reason {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.du-tag {
+  font-style: normal;
+  font-size: 10px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--warning);
+  color: var(--warning);
+}
+.du-allowed {
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+/* suggestions */
+.du-sug {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+.du-sug-head,
+.du-sug-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.du-sug-foot > span {
+  display: flex;
+  gap: 4px;
+}
+.du-path {
+  font: 12px ui-monospace, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.du-why {
+  margin: 4px 0 6px;
+}
+.du-from {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.du-done li {
+  padding: 2px 0;
+}

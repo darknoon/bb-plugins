@@ -1,0 +1,34 @@
+{
+  "name": "bb-plugin-disk-usage",
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "bb": ">=0.49",
+    "bbPluginSdk": ">=0.6.132"
+  },
+  "bb": {
+    "name": "Disk Usage",
+    "description": "DaisyDisk-style sunburst of disk usage with a fast Rust scanner, a cached CLI for agents, and cleanup suggestions you act on yourself.",
+    "branding": {
+      "icon": "PieChart01"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": ["skills"]
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.132",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^5.0.3"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "build:core": "cd core && cargo build --release && mkdir -p ../bin && rm -f ../bin/diskscan && cp target/release/diskscan ../bin/",
+    "typecheck": "tsc --noEmit"
+  }
+}
