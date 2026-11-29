@@ -34,9 +34,9 @@ function ago(t: number) {
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 }
 const clip = (t: string, n: number) => (t.length > n ? "…" + t.slice(t.length - n + 1) : t);
-const short = (t: string) => (t.length > 14 ? t.slice(0, 13) + "…" : t);
 const parentOf = (p: string) => (p.lastIndexOf("/") <= 0 ? "/" : p.slice(0, p.lastIndexOf("/")));
 const tilde = (p: string, home: string) => (p === home ? "~" : p.startsWith(home + "/") ? "~" + p.slice(home.length) : p);
+const baseName = (p: string) => (p === "/" ? "/" : p.slice(p.lastIndexOf("/") + 1));
 const within = (c: string, p: string) => c === p || c.startsWith(p === "/" ? "/" : p + "/");
 const ACTIVE = new Set(["open", "queued", "removing"]);
 
@@ -300,42 +300,70 @@ function estimate(s: State): { frac: number; left: number | null } | null {
   return { frac, left };
 }
 
-function Status({ s, rpc, act }: { s: State; rpc: Client; act: Act }) {
+function Status({ s, rpc, act, here }: { s: State; rpc: Client; act: Act; here: string | null }) {
   const busy = s.phase === "scanning" || s.phase === "cancelling";
   const p = s.progress;
-  const [custom, setCustom] = useState(false);
-  const [folder, setFolder] = useState("");
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => menuRef.current?.contains(e.target as Node) || setOpen(false);
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
   const est = estimate(s);
   const current = s.root;
   const disks = s.disks.length ? s.disks : [{ path: "/", name: "Whole Mac", saved: true, size: 0, free: 0 }];
-  const scopes = [{ label: "Home", root: s.home, saved: true }, ...disks.map((d) => ({ label: d.name, root: d.path, saved: d.saved || d.path === "/" }))];
-  const isCustom = !!current && !scopes.some((x) => x.root === current);
   const off = busy || s.phase === "starting" || s.phase === "error";
   const where = (r: string) => (r === "/" ? "whole Mac" : (s.disks.find((d) => d.path === r)?.name ?? tilde(r, s.home)));
+  const title = (r: string) => (r === s.home ? "Home" : (s.disks.find((d) => d.path === r)?.name ?? baseName(r)));
+  const pick = (root: string) => (setOpen(false), act(() => rpc.call("open", { root })));
+  const folders = (s.folders ?? []).filter((f) => f !== current);
+  if (current && current !== s.home && !disks.some((d) => d.path === current) && !folders.includes(current)) folders.unshift(current);
+  // Drilled into a folder: offer it as its own scope, so nobody has to type a path.
+  const just = here && current && here !== current && within(here, current) ? here : null;
+  const item = (root: string, label: string, sub?: string) => (
+    <button key={root} role="menuitemradio" aria-checked={current === root} onClick={() => pick(root)} title={root}>
+      <span className="du-mi-name">{label}</span>
+      {sub && <span className="du-mi-sub">{sub}</span>}
+    </button>
+  );
   return (
     <div className={`du-status du-${s.phase}`} role="status" aria-live="polite">
       <div className="du-toprow">
-        <div className="du-scope" role="group" aria-label="What to show">
-          {scopes.map((x) =>
-            x.saved || current === x.root ? (
-              <button key={x.root} aria-pressed={current === x.root && !custom} disabled={off} title={x.root} onClick={() => (setCustom(false), act(() => rpc.call("open", { root: x.root })))}>
-                {short(x.label)}
-              </button>
-            ) : (
-              // Never scanned: another disk can trigger a macOS "access removable volume" prompt on the Mac.
-              <Confirm
-                key={x.root}
-                label={short(x.label)}
-                confirm="Scan it?"
-                disabled={off}
-                title={`${x.root} has not been scanned. Scanning another disk can show a macOS permission prompt on the Mac's screen.`}
-                onConfirm={() => (setCustom(false), act(() => rpc.call("open", { root: x.root })))}
-              />
-            ),
-          )}
-          <button aria-pressed={custom || isCustom} disabled={off} onClick={() => (setFolder(isCustom ? tilde(current!, s.home) : "~/"), setCustom(!custom))}>
-            {isCustom && !custom ? clip(tilde(current!, s.home), 16) : "Folder…"}
+        <div className="du-scopemenu" ref={menuRef}>
+          <button className="du-scopebtn" aria-haspopup="menu" aria-expanded={open} disabled={off} onClick={() => setOpen(!open)}>
+            <span>{current ? title(current) : "Choose…"}</span>
+            <span aria-hidden="true" className="du-caret">▾</span>
           </button>
+          {open && (
+            <div className="du-menu" role="menu">
+              {item(s.home, "Home")}
+              {disks.map((d) =>
+                d.saved || d.path === "/" || current === d.path ? (
+                  item(d.path, d.name, d.size ? `${fmt(d.free)} free` : undefined)
+                ) : (
+                  // Never scanned: another disk can trigger a macOS "access removable volume" prompt on the Mac.
+                  <Confirm
+                    key={d.path}
+                    className="du-mi-confirm"
+                    label={`${d.name} · not scanned`}
+                    confirm={`Scan ${d.name}? May show a prompt on the Mac`}
+                    title={`${d.path} has not been scanned. Scanning another disk can show a macOS permission prompt on the Mac's screen.`}
+                    onConfirm={() => pick(d.path)}
+                  />
+                ),
+              )}
+              {folders.length > 0 && <div className="du-mi-head">Saved folders</div>}
+              {folders.map((f) => item(f, baseName(f), tilde(parentOf(f), s.home)))}
+              {just && (
+                <>
+                  <div className="du-mi-head">Here</div>
+                  {item(just, `Just ${baseName(just)}`, "new scan")}
+                </>
+              )}
+            </div>
+          )}
         </div>
         {busy ? (
           <button className="du-iconbtn" onClick={() => act(() => rpc.call("cancel", null))} disabled={s.phase === "cancelling"} title="Stop scan">
@@ -349,21 +377,6 @@ function Status({ s, rpc, act }: { s: State; rpc: Client; act: Act }) {
           )
         )}
       </div>
-      {custom && !busy && (
-        <form
-          className="du-scanform"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setCustom(false);
-            act(() => rpc.call("open", { root: folder }));
-          }}
-        >
-          <input autoFocus value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="Folder to show" spellCheck={false} autoCapitalize="off" />
-          <button type="submit" className="primary">
-            Show
-          </button>
-        </form>
-      )}
       {(busy || s.phase === "starting" || s.phase === "error" || !current) && (
       <p className="du-line du-muted">
         {busy ? (
@@ -764,7 +777,7 @@ function DiskUsage() {
   const stale = s.phase === "scanning" && (s.scanning === s.root || !within(s.scanning ?? "", s.root ?? "\0"));
   return (
     <div className="du">
-      <Status s={s} rpc={rpc} act={act} />
+      <Status s={s} rpc={rpc} act={act} here={view?.path ?? null} />
       {msg && (
         <p className={`du-msg${msg.err ? " du-err" : ""}`} role="alert">
           {msg.text}

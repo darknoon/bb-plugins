@@ -42,6 +42,8 @@ const stateSchema = z.object({
   allowed: z.array(z.string()),
   /** Mounted disks: "/" plus anything under /Volumes, with size and free space. */
   disks: z.array(z.object({ path: z.string(), name: z.string(), size: z.number(), free: z.number(), saved: z.boolean() })),
+  /** Other folders with a saved scan (not home, not a disk). */
+  folders: z.array(z.string()),
   /** The delete-set run in progress (or the last one, until dismissed). */
   job: z
     .object({
@@ -128,8 +130,21 @@ export default function diskUsage(bb: BbPluginApi) {
     macos: process.platform === "darwin",
     allowed: getSetting("allowed", [] as string[]),
     disks: [],
+    folders: [],
     job: null,
   };
+  /** Roots of saved scans, decoded from the cache file names. */
+  function listFolders(skip: string[]): string[] {
+    let names: string[] = [];
+    try {
+      names = readdirSync(path.dirname(cacheFile("/", home)));
+    } catch {}
+    return names
+      .filter((n) => n.endsWith(".json"))
+      .map((n) => n.slice(0, -5).replaceAll("%2F", "/").replaceAll("%25", "%"))
+      .filter((r) => r.startsWith("/") && !skip.includes(r))
+      .sort();
+  }
   /** "/" and each real volume under /Volumes (skips the "Macintosh HD" link to /). */
   function listDisks(): State["disks"] {
     const out: State["disks"] = [];
@@ -437,6 +452,7 @@ export default function diskUsage(bb: BbPluginApi) {
     async state() {
       await syncFromCache();
       state.disks = listDisks();
+      state.folders = listFolders([home, ...state.disks.map((d) => d.path)]);
       return state;
     },
     async scan({ root }) {
