@@ -1,0 +1,30 @@
+{
+  "name": "bb-plugin-markdown-todo-highlight",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "bb": ">=0.50",
+    "bbPluginSdk": ">=0.6.157"
+  },
+  "bb": {
+    "name": "Markdown TODO Highlight",
+    "description": "Highlights TODO: and FIXME: in the Markdown Editor (.md tabs and canvas text cards). A sample client of the Markdown Editor's extension registry; needs the Markdown Editor plugin.",
+    "branding": {
+      "icon": "./icons/todo.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "react": "^19.0.0",
+    "typescript": "^5.7.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "typecheck": "tsc --noEmit"
+  }
+}

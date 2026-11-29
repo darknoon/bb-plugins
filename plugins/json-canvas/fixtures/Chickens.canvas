@@ -1,0 +1,74 @@
+{
+  "nodes": [
+    {
+      "id": "workspace",
+      "type": "group",
+      "label": "Electron navigation experiment",
+      "x": 40,
+      "y": 40,
+      "width": 980,
+      "height": 560,
+      "color": "5"
+    },
+    {
+      "id": "spec",
+      "type": "file",
+      "file": "canvas-desktop-spec.md",
+      "x": 100,
+      "y": 130,
+      "width": 280,
+      "height": 180,
+      "color": "3"
+    },
+    {
+      "id": "tabs",
+      "type": "text",
+      "text": "Tabs are backed by files on disk. Selection changes which file surface is visible.",
+      "x": 470,
+      "y": 100,
+      "width": 300,
+      "height": 150,
+      "color": "6"
+    },
+    {
+      "id": "autosave",
+      "type": "text",
+      "text": "Markdown edits autosave through Electron IPC. Canvas is rendered here as rectangles for navigation testing.",
+      "x": 680,
+      "y": 330,
+      "width": 310,
+      "height": 170,
+      "color": "4"
+    },
+    {
+      "id": "settings",
+      "type": "text",
+      "text": "Cmd-, and the ellipsis menu open one shared Settings tab.",
+      "x": 130,
+      "y": 380,
+      "width": 300,
+      "height": 150,
+      "color": "2"
+    }
+  ],
+  "edges": [
+    {
+      "id": "spec-tabs",
+      "fromNode": "spec",
+      "toNode": "tabs",
+      "label": "opens"
+    },
+    {
+      "id": "tabs-autosave",
+      "fromNode": "tabs",
+      "toNode": "autosave",
+      "label": "edits"
+    },
+    {
+      "id": "settings-tabs",
+      "fromNode": "settings",
+      "toNode": "tabs",
+      "label": "routes"
+    }
+  ]
+}

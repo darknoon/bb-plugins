@@ -66,3 +66,33 @@ bb plugin install git:https://github.com/darknoon/bb-plugins.git@main --plugin w
 
 See [plugins/whatsagent](plugins/whatsagent) for the vocabulary, roles, and
 etiquette it teaches agents.
+
+## Markdown Editor
+
+Edit `.md` files in place with a live-preview CodeMirror editor (ported from
+Dave): autosave, live external edits merged without moving your cursor,
+relative images and links. Other plugins can add CodeMirror extensions through
+a documented registry; see "Extending the editor" in its README.
+
+```sh
+bb plugin install git:https://github.com/darknoon/bb-plugins.git@main --plugin markdown-editor
+```
+
+## Canvas
+
+Edit JSON Canvas (`.canvas`, Obsidian-compatible) files: pan, zoom, drag,
+resize, attach images and links, autosave, live external updates. Text cards
+edit with the Markdown Editor when it is installed, otherwise as plain text.
+
+```sh
+bb plugin install git:https://github.com/darknoon/bb-plugins.git@main --plugin json-canvas
+```
+
+## Markdown TODO Highlight
+
+A tiny example of extending the Markdown Editor: highlights `TODO:` and
+`FIXME:` in documents and canvas text cards.
+
+```sh
+bb plugin install git:https://github.com/darknoon/bb-plugins.git@main --plugin markdown-todo-highlight
+```

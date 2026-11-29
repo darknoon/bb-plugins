@@ -1,0 +1,205 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>caretPositionFromPoint with font-size: 0</title>
+    <style>
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+        font-size: 16px;
+        padding: 2em;
+      }
+      .line {
+        margin: 0.5em 0;
+        line-height: 1.6;
+      }
+      .hidden-mark {
+        font-size: 0;
+        color: transparent;
+      }
+      .hidden-mark::before {
+        content: "•";
+        font-size: 16px;
+        color: #888;
+      }
+
+      /* Alternative strategies */
+      .vis-hidden {
+        visibility: hidden;
+      }
+      .vis-hidden-rel {
+        position: relative;
+        color: transparent;
+      }
+      .vis-hidden-rel::before {
+        content: "•";
+        position: absolute;
+        left: 0;
+        color: #888;
+      }
+      .zero-width-ch {
+        display: inline-block;
+        width: 0;
+        overflow: hidden;
+      }
+      .zero-width-ch-before {
+        position: relative;
+      }
+      .zero-width-ch-before::before {
+        content: "•";
+        position: absolute;
+        right: 0;
+        color: #888;
+      }
+
+      #results {
+        margin-top: 2em;
+        font-family: monospace;
+        font-size: 14px;
+        white-space: pre;
+      }
+      .marker {
+        position: absolute;
+        width: 2px;
+        height: 20px;
+        background: red;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <h3>caretPositionFromPoint reduced test</h3>
+    <p>Click anywhere on a line to see where caretPositionFromPoint resolves.</p>
+
+    <div id="test-lines">
+      <div class="line" data-label="A: normal">- Normal bullet text here</div>
+      <div class="line" data-label="B: font-size:0">
+        <span class="hidden-mark">-</span> Font-size:0 bullet text here
+      </div>
+      <div class="line" data-label="C: visibility:hidden">
+        <span class="vis-hidden">-</span> Visibility:hidden bullet text here
+      </div>
+      <div class="line" data-label="D: color:transparent + absolute •">
+        <span class="vis-hidden-rel">-</span> Transparent + absolute pseudo text here
+      </div>
+      <div class="line" data-label="E: width:0 overflow:hidden">
+        <span class="zero-width-ch">-</span> Width:0 overflow:hidden text here
+      </div>
+    </div>
+
+    <div id="results"></div>
+
+    <script>
+      const results = document.getElementById("results")
+
+      // Remove old markers
+      function clearMarkers() {
+        document.querySelectorAll(".marker").forEach(m => m.remove())
+      }
+
+      // Probe caretPositionFromPoint across a line at a specific Y, sweeping X
+      function probeLine(lineEl) {
+        const rect = lineEl.getBoundingClientRect()
+        const y = rect.top + rect.height / 2
+        const probes = []
+
+        for (let x = rect.left; x < rect.right; x += 2) {
+          let offset = null
+          let node = null
+
+          if (document.caretPositionFromPoint) {
+            const pos = document.caretPositionFromPoint(x, y)
+            if (pos) {
+              offset = pos.offset
+              node = pos.offsetNode
+            }
+          } else if (document.caretRangeFromPoint) {
+            const range = document.caretRangeFromPoint(x, y)
+            if (range) {
+              offset = range.startOffset
+              node = range.startContainer
+            }
+          }
+
+          probes.push({
+            x: Math.round(x - rect.left),
+            offset,
+            nodeType: node?.nodeType,
+            nodeText: node?.textContent?.slice(0, 20),
+          })
+        }
+        return probes
+      }
+
+      function summarizeProbes(probes) {
+        // Group consecutive probes with same offset
+        const groups = []
+        let current = null
+        for (const p of probes) {
+          if (!current || current.offset !== p.offset || current.nodeText !== p.nodeText) {
+            current = { offset: p.offset, nodeText: p.nodeText, fromX: p.x, toX: p.x, count: 1 }
+            groups.push(current)
+          } else {
+            current.toX = p.x
+            current.count++
+          }
+        }
+        return groups
+      }
+
+      // Run on all lines
+      function runTest() {
+        let output = ""
+        document.querySelectorAll(".line").forEach(line => {
+          const label = line.dataset.label
+          const probes = probeLine(line)
+          const groups = summarizeProbes(probes)
+          output += `\n--- ${label} ---\n`
+          for (const g of groups) {
+            const width = g.toX - g.fromX
+            output += `  X=${String(g.fromX).padStart(3)}-${String(g.toX).padStart(3)} (${String(width).padStart(3)}px)  offset=${g.offset}  node="${g.nodeText}"\n`
+          }
+        })
+        results.textContent = output
+      }
+
+      // Also show click position
+      document.getElementById("test-lines").addEventListener("click", e => {
+        clearMarkers()
+        const x = e.clientX,
+          y = e.clientY
+
+        let offset = null,
+          node = null
+        if (document.caretPositionFromPoint) {
+          const pos = document.caretPositionFromPoint(x, y)
+          if (pos) {
+            offset = pos.offset
+            node = pos.offsetNode
+          }
+        } else if (document.caretRangeFromPoint) {
+          const range = document.caretRangeFromPoint(x, y)
+          if (range) {
+            offset = range.startOffset
+            node = range.startContainer
+          }
+        }
+
+        const marker = document.createElement("div")
+        marker.className = "marker"
+        marker.style.left = x + "px"
+        marker.style.top = (e.target.closest(".line")?.getBoundingClientRect().top ?? y) + "px"
+        document.body.appendChild(marker)
+
+        const line = e.target.closest(".line")
+        results.textContent =
+          `Click at X=${Math.round(x)}, Y=${Math.round(y)}\n` +
+          `Resolved: offset=${offset}, node="${node?.textContent?.slice(0, 30)}"\n` +
+          `Line: ${line?.dataset.label}\n`
+      })
+
+      // Auto-run probe on load
+      setTimeout(runTest, 100)
+    </script>
+  </body>
+</html>

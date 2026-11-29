@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>%%comment%% marker exploration</title>
+    <style>
+      :root {
+        --fg: #1a1a1a;
+        --muted: #888;
+        --bg: #fff;
+        --border: #e0e0e0;
+        --link: #2563eb;
+        --comment-yellow: oklch(0.9 0.1 90);
+        --comment-yellow-strong: oklch(0.8 0.15 90);
+        --comment-orange: oklch(0.75 0.12 55);
+        --comment-purple: oklch(0.7 0.12 300);
+      }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        max-width: 720px;
+        margin: 40px auto;
+        padding: 0 24px;
+        color: var(--fg);
+        line-height: 1.6;
+        background: var(--bg);
+      }
+      h1 {
+        font-size: 1.4em;
+        margin-bottom: 0.3em;
+      }
+      h2 {
+        font-size: 1.1em;
+        margin-top: 2em;
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 0.3em;
+      }
+      h3 {
+        font-size: 0.95em;
+        color: var(--muted);
+        margin-top: 1.5em;
+        margin-bottom: 0.5em;
+      }
+      .scenario {
+        margin: 1.5em 0;
+      }
+      .line {
+        font-size: 16px;
+        line-height: 1.6;
+        padding: 4px 0;
+        position: relative;
+      }
+      .label {
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+      .raw {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 13px;
+        color: var(--muted);
+        background: #f5f5f5;
+        padding: 6px 10px;
+        border-radius: 4px;
+        margin-bottom: 8px;
+      }
+
+      /* === Option A: Flag emoji === */
+      .marker-flag {
+        display: inline-block;
+        cursor: pointer;
+        font-size: 0.75em;
+        vertical-align: super;
+        opacity: 0.6;
+        transition: opacity 0.15s;
+        user-select: none;
+      }
+      .marker-flag:hover {
+        opacity: 1;
+      }
+
+      /* === Option B: Small dot/pip === */
+      .marker-dot {
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--comment-orange);
+        vertical-align: super;
+        margin: 0 1px;
+        cursor: pointer;
+        transition: transform 0.15s;
+      }
+      .marker-dot:hover {
+        transform: scale(1.5);
+      }
+
+      /* === Option C: Superscript number (like footnotes) === */
+      .marker-sup {
+        font-size: 0.7em;
+        vertical-align: super;
+        color: var(--comment-orange);
+        font-weight: 600;
+        cursor: pointer;
+        user-select: none;
+      }
+      .marker-sup:hover {
+        text-decoration: underline;
+      }
+
+      /* === Option D: Tiny inline badge === */
+      .marker-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 9px;
+        font-weight: 600;
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        background: var(--comment-yellow);
+        color: var(--comment-orange);
+        vertical-align: middle;
+        margin: 0 1px;
+        cursor: pointer;
+        user-select: none;
+        transition: background 0.15s;
+      }
+      .marker-badge:hover {
+        background: var(--comment-yellow-strong);
+      }
+
+      /* === Option E: Margin annotation (gutter-style) === */
+      .margin-line {
+        position: relative;
+        padding-left: 24px;
+      }
+      .margin-marker {
+        position: absolute;
+        left: 0;
+        top: 50%;
+        transform: translateY(-50%);
+        font-size: 12px;
+        cursor: pointer;
+        opacity: 0.5;
+        transition: opacity 0.15s;
+        user-select: none;
+      }
+      .margin-marker:hover {
+        opacity: 1;
+      }
+
+      /* === Range highlight options === */
+      .range-underline {
+        text-decoration: underline;
+        text-decoration-color: var(--comment-yellow-strong);
+        text-decoration-thickness: 2px;
+        text-underline-offset: 2px;
+        cursor: pointer;
+      }
+      .range-bg {
+        background: var(--comment-yellow);
+        border-radius: 2px;
+        padding: 1px 0;
+        cursor: pointer;
+      }
+      .range-border {
+        border-bottom: 2px solid var(--comment-yellow-strong);
+        cursor: pointer;
+      }
+      .range-dotted {
+        text-decoration: underline dotted;
+        text-decoration-color: var(--comment-orange);
+        text-decoration-thickness: 2px;
+        text-underline-offset: 3px;
+        cursor: pointer;
+      }
+
+      /* === Popover === */
+      .popover {
+        position: absolute;
+        bottom: calc(100% + 6px);
+        left: 50%;
+        transform: translateX(-50%);
+        background: #fefce8;
+        border: 1px solid var(--comment-yellow-strong);
+        border-radius: 6px;
+        padding: 6px 10px;
+        font-size: 13px;
+        color: #713f12;
+        white-space: nowrap;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.15s;
+      }
+      .has-popover {
+        position: relative;
+        display: inline-block;
+      }
+      .has-popover:hover .popover {
+        opacity: 1;
+      }
+
+      /* === Expanded inline === */
+      .expanded-comment {
+        color: var(--muted);
+        font-size: 0.85em;
+        background: #fefce8;
+        border-radius: 3px;
+        padding: 1px 5px;
+        margin: 0 2px;
+      }
+      .expanded-mark {
+        color: var(--comment-orange);
+        font-weight: 600;
+      }
+
+      .divider {
+        border: none;
+        border-top: 1px solid var(--border);
+        margin: 2em 0;
+      }
+      .note {
+        font-size: 13px;
+        color: var(--muted);
+        font-style: italic;
+        margin-top: 0.5em;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>%%comment%% marker exploration</h1>
+    <div class="raw">Source: This needs work %%revisit the wording here%% before publishing.</div>
+
+    <h2>Point markers (Obsidian-compatible)</h2>
+    <p class="note">The %%comment%% content collapses to a small marker. Click/hover to read.</p>
+
+    <h3>A. Flag emoji</h3>
+    <div class="line">
+      This needs work
+      <span class="has-popover"
+        ><span class="marker-flag">🏳️</span
+        ><span class="popover">revisit the wording here</span></span
+      >
+      before publishing.
+    </div>
+
+    <h3>B. Dot pip</h3>
+    <div class="line">
+      This needs work
+      <span class="has-popover"
+        ><span class="marker-dot"></span><span class="popover">revisit the wording here</span></span
+      >
+      before publishing.
+    </div>
+
+    <h3>C. Superscript number (footnote-style)</h3>
+    <div class="line">
+      This needs work
+      <span class="has-popover"
+        ><span class="marker-sup">1</span
+        ><span class="popover">revisit the wording here</span></span
+      >
+      before publishing.
+    </div>
+
+    <h3>D. Tiny badge</h3>
+    <div class="line">
+      This needs work
+      <span class="has-popover"
+        ><span class="marker-badge">✎</span
+        ><span class="popover">revisit the wording here</span></span
+      >
+      before publishing.
+    </div>
+
+    <h3>E. Margin gutter</h3>
+    <div class="line margin-line">
+      <span class="has-popover"
+        ><span class="margin-marker">💬</span
+        ><span class="popover">revisit the wording here</span></span
+      >
+      This needs work before publishing.
+    </div>
+
+    <hr class="divider" />
+
+    <h2>Expanded state (cursor nearby)</h2>
+    <p class="note">When the cursor is on or near the comment, show the full text inline.</p>
+
+    <div class="line">
+      This needs work <span class="expanded-mark">%%</span
+      ><span class="expanded-comment">revisit the wording here</span
+      ><span class="expanded-mark">%%</span> before publishing.
+    </div>
+
+    <hr class="divider" />
+
+    <h2>Range comments (non-standard extension)</h2>
+    <p class="note">
+      What if comments could annotate a range of text? Syntax idea:
+      <code>%%[comment]annotated text%%</code> or <code>==annotated text==%% comment %%</code>
+    </p>
+
+    <div class="raw">Source: This %%[needs better examples]needs work%% before publishing.</div>
+
+    <h3>F. Underline range + popover</h3>
+    <div class="line">
+      This
+      <span class="has-popover"
+        ><span class="range-underline">needs work</span
+        ><span class="popover">needs better examples</span></span
+      >
+      before publishing.
+    </div>
+
+    <h3>G. Background range + popover</h3>
+    <div class="line">
+      This
+      <span class="has-popover"
+        ><span class="range-bg">needs work</span
+        ><span class="popover">needs better examples</span></span
+      >
+      before publishing.
+    </div>
+
+    <h3>H. Bottom border range</h3>
+    <div class="line">
+      This
+      <span class="has-popover"
+        ><span class="range-border">needs work</span
+        ><span class="popover">needs better examples</span></span
+      >
+      before publishing.
+    </div>
+
+    <h3>I. Dotted underline (like spellcheck)</h3>
+    <div class="line">
+      This
+      <span class="has-popover"
+        ><span class="range-dotted">needs work</span
+        ><span class="popover">needs better examples</span></span
+      >
+      before publishing.
+    </div>
+
+    <hr class="divider" />
+
+    <h2>Range + marker hybrid</h2>
+    <p class="note">Highlight the annotated text AND show a marker for the comment body.</p>
+
+    <h3>J. Dotted underline + dot</h3>
+    <div class="line">
+      This
+      <span class="has-popover"
+        ><span class="range-dotted">needs work</span
+        ><span class="marker-dot" style="margin-left: 2px"></span
+        ><span class="popover">needs better examples</span></span
+      >
+      before publishing.
+    </div>
+
+    <h3>K. Dotted underline + badge</h3>
+    <div class="line">
+      This
+      <span class="has-popover"
+        ><span class="range-dotted">needs work</span
+        ><span class="marker-badge" style="margin-left: 2px">✎</span
+        ><span class="popover">needs better examples</span></span
+      >
+      before publishing.
+    </div>
+
+    <hr class="divider" />
+
+    <h2>Design questions</h2>
+    <ul style="font-size: 14px; color: #555">
+      <li>
+        <strong>Point vs range:</strong> Obsidian's <code>%%comment%%</code> is a point — the
+        comment IS the content. A range comment would annotate other text, which is a different
+        concept (more like Google Docs comments).
+      </li>
+      <li>
+        <strong>Could support both?</strong> <code>%%standalone note%%</code> = point marker.
+        <code>%%[note about this]highlighted range%%</code> = range annotation. Different syntax,
+        different rendering.
+      </li>
+      <li>
+        <strong>Popover vs expand:</strong> Popover keeps layout stable but needs hover/click.
+        Inline expand (cursor proximity) is consistent with how we handle all other hidden syntax.
+      </li>
+      <li>
+        <strong>Multiple comments:</strong> If a doc has many comments, markers shouldn't be
+        visually noisy. Dot (B) and badge (D) are the most subtle.
+      </li>
+    </ul>
+  </body>
+</html>

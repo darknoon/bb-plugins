@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>md-editor dev</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      :root {
+        /* The variable names bb's theme exposes to plugin frames. */
+        --background: #fff;
+        --foreground: oklch(0.3211 0 0);
+        --muted: color-mix(in oklch, oklch(0.3211 0 0) 11%, #fff);
+        --muted-foreground: oklch(0.44 0 0);
+        --border: color-mix(in oklch, oklch(0.3211 0 0) 14%, #fff);
+        --input: color-mix(in oklch, oklch(0.3211 0 0) 29.5%, #fff);
+        --primary: oklch(0.27 0 0);
+        --primary-foreground: #fff;
+      }
+      :root.dark {
+        --background: oklch(0.2 0 0);
+        --foreground: oklch(0.93 0 0);
+        --muted: oklch(0.27 0 0);
+        --muted-foreground: oklch(0.72 0 0);
+        --border: oklch(0.3 0 0);
+        --input: oklch(0.4 0 0);
+        --primary: oklch(0.93 0 0);
+        --primary-foreground: oklch(0.2 0 0);
+      }
+      body {
+        background: var(--background);
+        color: var(--foreground);
+      }
+      #editor {
+        padding: 0 24px;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="toolbar"
+      style="
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background: var(--background);
+        border-bottom: 1px solid var(--border);
+        padding: 8px 24px;
+        display: flex;
+        gap: 4px;
+        flex-wrap: wrap;
+        font-size: 13px;
+        font-family: system-ui;
+      "
+    ></div>
+    <div id="editor" style="padding: 0 24px; height: calc(100vh - 48px)"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

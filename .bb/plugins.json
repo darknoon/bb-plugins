@@ -6,6 +6,9 @@
     {"name": "dev-servers", "source": "./plugins/dev-servers"},
     {"name": "startup", "source": "./plugins/startup"},
     {"name": "claude-keychain-guard", "source": "./plugins/claude-keychain-guard"},
-    {"name": "status-card", "source": "./plugins/bb-plugin-status-card"}
+    {"name": "status-card", "source": "./plugins/bb-plugin-status-card"},
+    {"name": "markdown-editor", "source": "./plugins/markdown-editor"},
+    {"name": "json-canvas", "source": "./plugins/json-canvas"},
+    {"name": "markdown-todo-highlight", "source": "./plugins/markdown-todo-highlight"}
   ]
 }

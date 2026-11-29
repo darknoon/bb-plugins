@@ -1,0 +1,729 @@
+/**
+ * JSON Canvas editor, ported from Dave's CanvasViewer. Dave's bridge commands/keybindings are
+ * replaced by a local keydown handler; saving is the doc session's job (autosave only).
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react"
+import { CanvasDocument } from "./canvas/CanvasDocument"
+import { CanvasDotGrid } from "./canvas/CanvasDotGrid"
+import { CanvasEdgeLabel, CanvasEdgeView } from "./canvas/CanvasEdgeView"
+import { CanvasNodeView, type ResizeHandle } from "./canvas/CanvasNodeView"
+import { getAbstractionLevel, type AbstractionLevel } from "./canvas/abstraction"
+import { ACCENT_COLORS } from "./canvas/colors"
+import { computeBounds, newId, nodesInGroup, type CanvasNode } from "./canvas/types"
+import { useCanvasViewport, type CanvasRect, type ViewportState } from "./canvas/useCanvasViewport"
+import { AttachMenu, ICON_BUTTON, StickyNoteIcon, ZoomControls, normalizeUrl } from "./CanvasChrome"
+
+/** The slice of doc-session's DocSession this editor needs. */
+export interface CanvasSession {
+  status: "loading" | "ready" | "missing" | "error"
+  saveState: "saved" | "dirty" | "saving" | "conflict" | "error"
+  error: string | null
+  text: string
+  setText(next: string): void
+  onExternalChange(listener: (change: { previous: string; next: string }) => void): () => void
+  resolveConflict(choice: "mine" | "theirs"): Promise<void>
+}
+
+const SNAP = 20
+const MIN_SIZE = 40
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
+
+function snapVal(v: number): number {
+  return Math.round(v / SNAP) * SNAP
+}
+
+function computeResizedRect(node: CanvasNode, handle: ResizeHandle, dx: number, dy: number) {
+  let x = node.x
+  let y = node.y
+  let w = node.width
+  let h = node.height
+  if (handle.includes("w")) {
+    const newX = Math.min(snapVal(x + dx), x + w - MIN_SIZE)
+    w = w - (newX - x)
+    x = newX
+  }
+  if (handle.includes("e")) w = Math.max(MIN_SIZE, snapVal(w + dx))
+  if (handle.includes("n")) {
+    const newY = Math.min(snapVal(y + dy), y + h - MIN_SIZE)
+    h = h - (newY - y)
+    y = newY
+  }
+  if (handle.includes("s")) h = Math.max(MIN_SIZE, snapVal(h + dy))
+  return { x, y, width: w, height: h }
+}
+
+function rectsIntersect(
+  a: { x: number; y: number; w: number; h: number },
+  b: { x: number; y: number; w: number; h: number },
+) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+function nodeInViewport(node: CanvasNode, rect: CanvasRect): boolean {
+  return node.x + node.width > rect.left && node.x < rect.right && node.y + node.height > rect.top && node.y < rect.bottom
+}
+
+function viewportCenter(stateRef: RefObject<ViewportState>, el: HTMLElement | null) {
+  const { zoom, scrollX, scrollY } = stateRef.current
+  const w = el?.clientWidth ?? 400
+  const h = el?.clientHeight ?? 600
+  return { x: (scrollX + w / 2) / zoom, y: (scrollY + h / 2) / zoom }
+}
+
+function isTypingTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null
+  if (!el) return false
+  return !!el.closest("input, textarea, select, [contenteditable='true'], .cm-editor")
+}
+
+export interface CanvasEditorProps {
+  session: CanvasSession
+  onOpenFile?: (file: string) => void
+  /**
+   * Store a picked/dropped/pasted file next to the canvas; resolves to the file-node path.
+   * Without it, Attach only offers links.
+   */
+  onAttachFile?: (file: File) => Promise<string>
+  /** Called after external changes so cached asset lookups can be refreshed. */
+  onExternalApplied?: () => void
+}
+
+export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalApplied }: CanvasEditorProps) {
+  const sessionRef = useRef(session)
+  sessionRef.current = session
+  const [canvasDoc] = useState(() => new CanvasDocument({ setText: t => sessionRef.current.setText(t) }))
+  useEffect(() => () => canvasDoc.dispose(), [canvasDoc])
+
+  // First load: take the session's text once it is ready. Later changes come only through
+  // onExternalChange — never by diffing session.text, which lags our own synchronous edits.
+  const loadedRef = useRef(false)
+  useEffect(() => {
+    if (loadedRef.current || session.status !== "ready") return
+    loadedRef.current = true
+    canvasDoc.applyExternal(session.text)
+  }, [session.status, session.text, canvasDoc])
+
+  const onExternalAppliedRef = useRef(onExternalApplied)
+  onExternalAppliedRef.current = onExternalApplied
+  useEffect(
+    () =>
+      session.onExternalChange(change => {
+        loadedRef.current = true
+        canvasDoc.applyExternal(change.next)
+        onExternalAppliedRef.current?.()
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session.onExternalChange, canvasDoc],
+  )
+
+  const { canvas, loaded, parseError } = useSyncExternalStore(
+    cb => {
+      const sub = canvasDoc.onDidChange(cb)
+      return () => sub.dispose()
+    },
+    () => canvasDoc.getState(),
+  )
+
+  const {
+    containerRef,
+    containerEl,
+    contentRef,
+    zoom,
+    stateRef,
+    visibleRect,
+    zoomToFit,
+    setZoom,
+    touchDragActiveRef,
+    dotGridRef,
+  } = useCanvasViewport()
+  const initializedRef = useRef(false)
+
+  const [rawSelectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [dragDelta, setDragDelta] = useState<{ dx: number; dy: number } | null>(null)
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
+  const marqueeRef = useRef<{ startCanvasX: number; startCanvasY: number; containerRect: DOMRect } | null>(null)
+  const [resizeState, setResizeState] = useState<{ nodeId: string; handle: ResizeHandle; dx: number; dy: number } | null>(
+    null,
+  )
+  const [rawEditingNodeId, setEditingNodeId] = useState<string | null>(null)
+  const wasSelectedAtDragStartRef = useRef(false)
+
+  // Selection survives external changes by id; drop ids that no longer exist.
+  const nodeIds = useMemo(() => new Set(canvas.nodes.map(n => n.id)), [canvas.nodes])
+  const selectedIds = useMemo(() => {
+    let stale = false
+    for (const id of rawSelectedIds) if (!nodeIds.has(id)) stale = true
+    return stale ? new Set([...rawSelectedIds].filter(id => nodeIds.has(id))) : rawSelectedIds
+  }, [rawSelectedIds, nodeIds])
+  const editingNodeId = rawEditingNodeId && nodeIds.has(rawEditingNodeId) ? rawEditingNodeId : null
+  const selectedIdsRef = useRef(selectedIds)
+  selectedIdsRef.current = selectedIds
+
+  const abstractionLevelRef = useRef<AbstractionLevel>("full")
+  const abstractionLevel = getAbstractionLevel(zoom, abstractionLevelRef.current)
+  abstractionLevelRef.current = abstractionLevel
+
+  // Zoom to fit on first load only — external changes must not move the viewport.
+  useEffect(() => {
+    if (!loaded || initializedRef.current || !containerEl) return
+    initializedRef.current = true
+    if (canvas.nodes.length === 0) return
+    requestAnimationFrame(() => zoomToFit(computeBounds(canvas.nodes)))
+  }, [loaded, canvas.nodes, zoomToFit, containerEl])
+
+  /** Selected nodes plus everything inside selected groups (they move together). */
+  const dragSet = useMemo(() => {
+    const ids = new Set(selectedIds)
+    for (const n of canvas.nodes) {
+      if (n.type === "group" && selectedIds.has(n.id)) for (const c of nodesInGroup(n, canvas.nodes)) ids.add(c.id)
+    }
+    return ids
+  }, [selectedIds, canvas.nodes])
+  const dragSetRef = useRef(dragSet)
+  dragSetRef.current = dragSet
+
+  const nodeMap = useMemo(() => {
+    const m = new Map<string, CanvasNode>()
+    for (const n of canvas.nodes) {
+      if (resizeState && n.id === resizeState.nodeId) {
+        m.set(n.id, { ...n, ...computeResizedRect(n, resizeState.handle, resizeState.dx, resizeState.dy) })
+      } else if (dragDelta && dragSet.has(n.id)) {
+        m.set(n.id, { ...n, x: snapVal(n.x + dragDelta.dx), y: snapVal(n.y + dragDelta.dy) })
+      } else {
+        m.set(n.id, n)
+      }
+    }
+    return m
+  }, [canvas.nodes, dragDelta, dragSet, resizeState])
+
+  const startEditing = useCallback(
+    (id: string) => {
+      if (!canvasDoc.editable) return
+      canvasDoc.beginTextEdit()
+      setSelectedIds(new Set([id]))
+      setEditingNodeId(id)
+    },
+    [canvasDoc],
+  )
+
+  const stopEditing = useCallback(() => {
+    setEditingNodeId(null)
+    containerEl?.focus({ preventScroll: true })
+  }, [containerEl])
+
+  const addTextNode = useCallback(
+    (at?: { x: number; y: number }) => {
+      if (!canvasDoc.editable) return
+      const c = at ?? viewportCenter(stateRef, containerEl)
+      const node: CanvasNode = {
+        id: newId(),
+        type: "text",
+        text: "",
+        x: snapVal(c.x - 130),
+        y: snapVal(c.y - 30),
+        width: 260,
+        height: 60,
+      }
+      canvasDoc.addNode(node)
+      startEditing(node.id)
+    },
+    [canvasDoc, stateRef, containerEl, startEditing],
+  )
+
+  /** Add file/link cards centred on `at` (default: viewport centre), cascading when several. */
+  const addCards = useCallback(
+    (cards: Array<Pick<CanvasNode, "type" | "file" | "url" | "width" | "height">>, at?: { x: number; y: number }) => {
+      if (!canvasDoc.editable || cards.length === 0) return
+      const c = at ?? viewportCenter(stateRef, containerEl)
+      const ids = cards.map((card, i) => {
+        const node: CanvasNode = {
+          id: newId(),
+          ...card,
+          x: snapVal(c.x - card.width / 2 + i * 40),
+          y: snapVal(c.y - card.height / 2 + i * 40),
+        }
+        canvasDoc.addNode(node)
+        return node.id
+      })
+      setSelectedIds(new Set(ids))
+    },
+    [canvasDoc, stateRef, containerEl],
+  )
+
+  const [attachError, setAttachError] = useState<string | null>(null)
+  const attachFiles = useCallback(
+    async (files: File[], at?: { x: number; y: number }) => {
+      if (!onAttachFile || files.length === 0) return
+      setAttachError(null)
+      try {
+        const cards = await Promise.all(
+          files.map(async file => ({ type: "file" as const, file: await onAttachFile(file), ...(await cardSize(file)) })),
+        )
+        addCards(cards, at)
+      } catch (error) {
+        setAttachError(`Couldn't attach: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    },
+    [onAttachFile, addCards],
+  )
+  const addLink = useCallback(
+    (url: string, at?: { x: number; y: number }) => addCards([{ type: "link", url, width: 400, height: 300 }], at),
+    [addCards],
+  )
+
+  const deleteSelected = useCallback(() => {
+    canvasDoc.deleteNodes(selectedIdsRef.current)
+    setSelectedIds(new Set())
+    setEditingNodeId(null)
+  }, [canvasDoc])
+
+  const setColor = useCallback(
+    (color: string | undefined) => canvasDoc.updateNodes(selectedIdsRef.current, { color }),
+    [canvasDoc],
+  )
+
+  const fit = useCallback(() => {
+    if (canvasDoc.canvas.nodes.length) zoomToFit(computeBounds(canvasDoc.canvas.nodes))
+  }, [canvasDoc, zoomToFit])
+
+  // Keyboard: replaces Dave's bridge keybindings. Scoped to the canvas container.
+  // Focus the canvas once when it mounts. Not in the keyboard effect below: that re-runs when
+  // its callbacks change (e.g. entering edit mode) and would steal focus from the card editor.
+  useEffect(() => {
+    if (!containerEl) return
+    containerEl.setAttribute("tabindex", "0")
+    containerEl.style.outline = "none"
+    containerEl.focus({ preventScroll: true })
+  }, [containerEl])
+
+  useEffect(() => {
+    if (!containerEl) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = isMac ? e.metaKey : e.ctrlKey
+      if (isTypingTarget(e.target)) {
+        if (e.key === "Escape") {
+          e.preventDefault()
+          e.stopPropagation()
+          stopEditing()
+        }
+        return
+      }
+      const key = e.key.toLowerCase()
+      let handled = true
+      if (mod && key === "z" && !e.shiftKey) canvasDoc.undo()
+      else if ((mod && key === "z" && e.shiftKey) || (mod && key === "y" && !isMac)) canvasDoc.redo()
+      else if (!mod && (e.key === "Backspace" || e.key === "Delete")) deleteSelected()
+      else if (mod && key === "a") setSelectedIds(new Set(canvasDoc.canvas.nodes.map(n => n.id)))
+      else if (e.key === "Escape") {
+        setSelectedIds(new Set())
+        setEditingNodeId(null)
+      } else if (mod && (key === "=" || key === "+")) setZoom(stateRef.current.zoom * 2 ** 0.25)
+      else if (mod && key === "-") setZoom(stateRef.current.zoom * 2 ** -0.25)
+      else if (mod && key === "0") setZoom(1)
+      else if (e.shiftKey && key === "1") fit()
+      else if (!mod && !e.shiftKey && !e.altKey && key === "t") addTextNode()
+      else if (e.key === "Enter" && selectedIdsRef.current.size === 1) {
+        const id = [...selectedIdsRef.current][0]
+        const node = canvasDoc.canvas.nodes.find(n => n.id === id)
+        if (node?.type === "text") startEditing(id)
+        else handled = false
+      } else handled = false
+      if (handled) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    }
+    containerEl.addEventListener("keydown", onKeyDown)
+    return () => containerEl.removeEventListener("keydown", onKeyDown)
+  }, [containerEl, canvasDoc, deleteSelected, setZoom, stateRef, stopEditing, startEditing, fit, addTextNode])
+
+  // Drop files onto the canvas (at the drop point); paste files or a URL (at the centre).
+  useEffect(() => {
+    if (!containerEl) return
+    const onDragOver = (e: DragEvent) => {
+      if (!onAttachFile || !e.dataTransfer?.types.includes("Files")) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = "copy"
+    }
+    const onDrop = (e: DragEvent) => {
+      const files = [...(e.dataTransfer?.files ?? [])]
+      if (!onAttachFile || files.length === 0) return
+      e.preventDefault()
+      const rect = containerEl.getBoundingClientRect()
+      const { zoom, scrollX, scrollY } = stateRef.current
+      void attachFiles(files, {
+        x: (e.clientX - rect.left + scrollX) / zoom,
+        y: (e.clientY - rect.top + scrollY) / zoom,
+      })
+    }
+    const onPaste = (e: ClipboardEvent) => {
+      if (isTypingTarget(e.target) || !canvasDoc.editable) return
+      const files = [...(e.clipboardData?.files ?? [])]
+      if (files.length && onAttachFile) {
+        e.preventDefault()
+        void attachFiles(files)
+        return
+      }
+      const text = (e.clipboardData?.getData("text/plain") ?? "").trim()
+      const url = /^https?:\/\//i.test(text) ? normalizeUrl(text) : null
+      if (url) {
+        e.preventDefault()
+        addLink(url)
+      }
+    }
+    containerEl.addEventListener("dragover", onDragOver)
+    containerEl.addEventListener("drop", onDrop)
+    containerEl.addEventListener("paste", onPaste)
+    return () => {
+      containerEl.removeEventListener("dragover", onDragOver)
+      containerEl.removeEventListener("drop", onDrop)
+      containerEl.removeEventListener("paste", onPaste)
+    }
+  }, [containerEl, onAttachFile, attachFiles, addLink, canvasDoc, stateRef])
+
+  const clientToCanvas = useCallback(
+    (clientX: number, clientY: number, containerRect: DOMRect) => {
+      const { zoom, scrollX, scrollY } = stateRef.current
+      return { x: (clientX - containerRect.left + scrollX) / zoom, y: (clientY - containerRect.top + scrollY) / zoom }
+    },
+    [stateRef],
+  )
+
+  const onNodeDragStart = useCallback((id: string, shiftKey: boolean) => {
+    const sel = selectedIdsRef.current
+    wasSelectedAtDragStartRef.current = sel.has(id)
+    if (!sel.has(id)) setSelectedIds(shiftKey ? new Set([...sel, id]) : new Set([id]))
+    setEditingNodeId(prev => (prev === id ? prev : null))
+  }, [])
+
+  const onNodeDrag = useCallback((dx: number, dy: number) => setDragDelta({ dx, dy }), [])
+
+  const onNodeDragEnd = useCallback(
+    (dx: number, dy: number) => {
+      setDragDelta(null)
+      if (dx === 0 && dy === 0) return
+      const ids = dragSetRef.current
+      canvasDoc.applyEdit(data => ({
+        ...data,
+        nodes: data.nodes.map(n => (ids.has(n.id) ? { ...n, x: snapVal(n.x + dx), y: snapVal(n.y + dy) } : n)),
+      }))
+    },
+    [canvasDoc],
+  )
+
+  const onNodeResizeStart = useCallback((id: string) => setSelectedIds(new Set([id])), [])
+  const onNodeResize = useCallback(
+    (id: string, handle: ResizeHandle, dx: number, dy: number) => setResizeState({ nodeId: id, handle, dx, dy }),
+    [],
+  )
+  const onNodeResizeEnd = useCallback(
+    (id: string, handle: ResizeHandle, dx: number, dy: number) => {
+      setResizeState(null)
+      const node = canvasDoc.canvas.nodes.find(n => n.id === id)
+      if (!node) return
+      const r = computeResizedRect(node, handle, dx, dy)
+      if (r.x === node.x && r.y === node.y && r.width === node.width && r.height === node.height) return
+      canvasDoc.updateNode(id, r)
+    },
+    [canvasDoc],
+  )
+
+  const onNodeClick = useCallback((id: string, e: React.MouseEvent) => {
+    if (!wasSelectedAtDragStartRef.current) return
+    if (e.shiftKey) {
+      setSelectedIds(prev => {
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+    } else {
+      setSelectedIds(new Set([id]))
+    }
+  }, [])
+
+  const onOpenLink = useCallback((url: string) => {
+    if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener,noreferrer")
+    else onOpenFile?.(url)
+  }, [onOpenFile])
+
+  // Touch tap on background → deselect.
+  const touchTapRef = useRef<{ x: number; y: number } | null>(null)
+  const onContainerTouchStart = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length !== 1 || (e.target as HTMLElement).closest(".canvas-node, .jc-chrome")) {
+      touchTapRef.current = null
+      return
+    }
+    touchTapRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
+  }, [])
+  const onContainerTouchEnd = useCallback((e: React.TouchEvent) => {
+    const start = touchTapRef.current
+    touchTapRef.current = null
+    if (!start) return
+    const t = e.changedTouches[0]
+    if (Math.abs(t.clientX - start.x) > 6 || Math.abs(t.clientY - start.y) > 6) return
+    setSelectedIds(new Set())
+    setEditingNodeId(null)
+  }, [])
+
+  // Background pointer → marquee selection.
+  const onContainerPointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.button !== 0 || e.pointerType === "touch") return
+      if ((e.target as HTMLElement).closest(".canvas-node, .jc-chrome")) return
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+      const p = clientToCanvas(e.clientX, e.clientY, rect)
+      marqueeRef.current = { startCanvasX: p.x, startCanvasY: p.y, containerRect: rect }
+      if (!e.shiftKey) setSelectedIds(new Set())
+      setEditingNodeId(null)
+      ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    },
+    [clientToCanvas],
+  )
+
+  const onContainerPointerMove = useCallback(
+    (e: React.PointerEvent) => {
+      if (!marqueeRef.current) return
+      const { startCanvasX, startCanvasY, containerRect } = marqueeRef.current
+      const p = clientToCanvas(e.clientX, e.clientY, containerRect)
+      setMarquee({
+        x1: Math.min(startCanvasX, p.x),
+        y1: Math.min(startCanvasY, p.y),
+        x2: Math.max(startCanvasX, p.x),
+        y2: Math.max(startCanvasY, p.y),
+      })
+    },
+    [clientToCanvas],
+  )
+
+  const onContainerPointerUp = useCallback(
+    (e: React.PointerEvent) => {
+      if (!marqueeRef.current) return
+      const { startCanvasX, startCanvasY, containerRect } = marqueeRef.current
+      const p = clientToCanvas(e.clientX, e.clientY, containerRect)
+      marqueeRef.current = null
+      const mx1 = Math.min(startCanvasX, p.x)
+      const my1 = Math.min(startCanvasY, p.y)
+      const w = Math.abs(p.x - startCanvasX)
+      const h = Math.abs(p.y - startCanvasY)
+      if (w > 5 / stateRef.current.zoom || h > 5 / stateRef.current.zoom) {
+        const hits = new Set<string>()
+        for (const node of canvasDoc.canvas.nodes) {
+          if (node.type === "group") continue
+          if (rectsIntersect({ x: mx1, y: my1, w, h }, { x: node.x, y: node.y, w: node.width, h: node.height }))
+            hits.add(node.id)
+        }
+        setSelectedIds(prev => (e.shiftKey ? new Set([...prev, ...hits]) : hits))
+      }
+      setMarquee(null)
+    },
+    [clientToCanvas, canvasDoc, stateRef],
+  )
+
+  const onContainerDoubleClick = useCallback(
+    (e: React.MouseEvent) => {
+      if ((e.target as HTMLElement).closest(".canvas-node, .jc-chrome")) return
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+      const p = clientToCanvas(e.clientX, e.clientY, rect)
+      addTextNode({ x: p.x + 130, y: p.y + 30 })
+    },
+    [clientToCanvas, addTextNode],
+  )
+
+  const sortedNodes = useMemo(
+    () =>
+      [...canvas.nodes].sort((a, b) => {
+        if (a.type === "group" && b.type !== "group") return -1
+        if (a.type !== "group" && b.type === "group") return 1
+        return 0
+      }),
+    [canvas.nodes],
+  )
+
+  const selectionColor = useMemo(() => {
+    let color: string | undefined | null = null
+    for (const n of canvas.nodes) {
+      if (!selectedIds.has(n.id)) continue
+      const c = n.color ?? ""
+      if (color === null) color = c
+      else if (color !== c) return undefined
+    }
+    return color
+  }, [selectedIds, canvas.nodes])
+
+  if (session.status === "missing") return <Centered>File not found.</Centered>
+  if (session.status === "error" && !loaded) return <Centered>{session.error ?? "Could not open this canvas."}</Centered>
+  if (!loaded) return <Centered>Loading canvas…</Centered>
+
+  return (
+    <div className="jc-root">
+      <div
+        ref={containerRef}
+        className="jc-viewport"
+        style={{ touchAction: "none" }}
+        onPointerDownCapture={e => {
+          // Node handlers preventDefault (no native focus), so focus the canvas ourselves
+          // to keep Delete / undo / zoom keys working after a click.
+          if (!isTypingTarget(e.target)) (e.currentTarget as HTMLElement).focus({ preventScroll: true })
+        }}
+        onPointerDown={onContainerPointerDown}
+        onPointerMove={onContainerPointerMove}
+        onPointerUp={onContainerPointerUp}
+        onDoubleClick={onContainerDoubleClick}
+        onTouchStart={onContainerTouchStart}
+        onTouchEnd={onContainerTouchEnd}
+      >
+        <CanvasDotGrid ref={dotGridRef} />
+        <div
+          ref={contentRef}
+          className="relative"
+          style={{ transformOrigin: "0 0", width: 10000, height: 10000, "--canvas-zoom": zoom } as React.CSSProperties}
+        >
+          <svg className="absolute inset-0 pointer-events-none" style={{ width: 10000, height: 10000, overflow: "visible" }}>
+            {canvas.edges.map(edge => (
+              <CanvasEdgeView key={edge.id} edge={edge} from={nodeMap.get(edge.fromNode)} to={nodeMap.get(edge.toNode)} />
+            ))}
+          </svg>
+
+          {sortedNodes.map(node => {
+            const displayNode = nodeMap.get(node.id) ?? node
+            const visible = nodeInViewport(displayNode, visibleRect)
+            return (
+              <CanvasNodeView
+                key={node.id}
+                node={displayNode}
+                zoom={zoom}
+                abstractionLevel={visible ? abstractionLevel : "abstract"}
+                editing={editingNodeId === node.id}
+                selected={selectedIds.has(node.id)}
+                touchDragActiveRef={touchDragActiveRef}
+                onStartEditing={startEditing}
+                onOpenFile={onOpenFile}
+                onOpenLink={onOpenLink}
+                onClick={onNodeClick}
+                onDragStart={onNodeDragStart}
+                onDrag={onNodeDrag}
+                onDragEnd={onNodeDragEnd}
+                onResizeStart={onNodeResizeStart}
+                onResize={onNodeResize}
+                onResizeEnd={onNodeResizeEnd}
+                canvasDoc={canvasDoc}
+              />
+            )
+          })}
+
+          {abstractionLevel === "full" &&
+            canvas.edges.map(edge => (
+              <CanvasEdgeLabel key={edge.id} edge={edge} from={nodeMap.get(edge.fromNode)} to={nodeMap.get(edge.toNode)} />
+            ))}
+
+          {marquee && (
+            <div
+              className="jc-marquee"
+              style={{ left: marquee.x1, top: marquee.y1, width: marquee.x2 - marquee.x1, height: marquee.y2 - marquee.y1 }}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="jc-chrome jc-status" onPointerDown={e => e.stopPropagation()}>
+        <SaveIndicator session={session} />
+        <ZoomControls zoom={zoom} setZoom={setZoom} fit={fit} modKey={isMac ? "⌘" : "Ctrl+"} />
+      </div>
+
+      {attachError && (
+        <div className="jc-chrome jc-banner" role="status">
+          {attachError}
+          <button onClick={() => setAttachError(null)}>Dismiss</button>
+        </div>
+      )}
+
+      {(parseError || session.saveState === "conflict") && (
+        <div className="jc-chrome jc-banner">
+          {parseError ?? "This canvas changed on disk in a way that can't be merged."}
+          {!parseError && session.saveState === "conflict" && (
+            <>
+              <button onClick={() => void session.resolveConflict("theirs")}>Use disk</button>
+              <button onClick={() => void session.resolveConflict("mine")}>Keep mine</button>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="jc-chrome jc-toolbar" onPointerDown={e => e.stopPropagation()}>
+        <button
+          type="button"
+          className={ICON_BUTTON}
+          title="Text (T)"
+          aria-label="Add text card"
+          onClick={() => addTextNode()}
+          disabled={!!parseError}
+        >
+          <StickyNoteIcon />
+        </button>
+        <AttachMenu
+          disabled={!!parseError}
+          canUpload={!!onAttachFile}
+          onFiles={files => void attachFiles(files)}
+          onLink={url => addLink(url)}
+        />
+        {selectedIds.size > 0 && (
+          <>
+            <span className="jc-sep" />
+            <button
+              className={`jc-swatch jc-swatch-none ${selectionColor === "" ? "is-active" : ""}`}
+              title="No color"
+              onClick={() => setColor(undefined)}
+            />
+            {Object.entries(ACCENT_COLORS).map(([k, c]) => (
+              <button
+                key={k}
+                className={`jc-swatch ${selectionColor === k ? "is-active" : ""}`}
+                style={{ background: c.css }}
+                title={c.name}
+                onClick={() => setColor(k)}
+              />
+            ))}
+            <span className="jc-sep" />
+            <button title="Delete (Backspace)" onClick={deleteSelected}>
+              Delete
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Autosave is the norm, so the normal states show nothing; only problems surface. */
+function SaveIndicator({ session }: { session: CanvasSession }) {
+  const label =
+    session.saveState === "error" ? "Save failed" : session.saveState === "conflict" ? "Conflict" : null
+  if (label === null) return null
+  return (
+    <span className={`jc-save jc-save-${session.saveState}`} title={session.error ?? undefined}>
+      {label}
+    </span>
+  )
+}
+
+/** Card size for an attached file: images keep their aspect ratio, other files get a page shape. */
+async function cardSize(file: File): Promise<{ width: number; height: number }> {
+  if (file.type.startsWith("image/") && typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file)
+      const { width, height } = bitmap
+      bitmap.close()
+      if (width > 0 && height > 0) {
+        const w = Math.min(400, width)
+        return { width: snapVal(w), height: snapVal((w * height) / width) }
+      }
+    } catch {
+      /* unknown format: fall through */
+    }
+  }
+  return file.type.startsWith("image/") ? { width: 400, height: 300 } : { width: 400, height: 400 }
+}
+
+function Centered({ children }: { children: React.ReactNode }) {
+  return <div className="jc-centered">{children}</div>
+}

@@ -1,0 +1,312 @@
+/* JSON Canvas — themed entirely from bb's CSS variables so light, dark and custom palettes work. */
+
+.jc-root {
+  position: relative;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: var(--sidebar);
+  color: var(--foreground);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.jc-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  outline: none;
+}
+
+.jc-dot-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  --dot-grid-color: color-mix(in oklab, var(--foreground) 16%, transparent);
+}
+
+.jc-centered {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+/* ---- nodes ---- */
+
+.jc-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 8%, transparent);
+  color: var(--card-foreground, var(--foreground));
+}
+
+.jc-group {
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted-foreground) 6%, transparent);
+}
+
+.jc-prose,
+.jc-node-editor {
+  line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.jc-prose > :first-child {
+  margin-top: 0;
+}
+.jc-prose > :last-child {
+  margin-bottom: 0;
+}
+.jc-prose p,
+.jc-prose ul,
+.jc-prose ol,
+.jc-prose pre,
+.jc-prose blockquote,
+.jc-prose table {
+  margin: 0.5em 0;
+}
+.jc-prose h1,
+.jc-prose h2,
+.jc-prose h3,
+.jc-prose h4 {
+  font-weight: 600;
+  line-height: 1.25;
+  margin: 0.6em 0 0.35em;
+}
+.jc-prose h1 {
+  font-size: 1.5em;
+}
+.jc-prose h2 {
+  font-size: 1.3em;
+}
+.jc-prose h3 {
+  font-size: 1.12em;
+}
+.jc-prose ul {
+  list-style: disc;
+  padding-left: 1.3em;
+}
+.jc-prose ol {
+  list-style: decimal;
+  padding-left: 1.3em;
+}
+.jc-prose li > input[type="checkbox"] {
+  margin-right: 0.35em;
+}
+.jc-prose ul:has(> li > input[type="checkbox"]) {
+  list-style: none;
+  padding-left: 0.2em;
+}
+.jc-prose a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--primary) 40%, transparent);
+}
+.jc-prose code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.9em;
+  padding: 0.1em 0.3em;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--muted-foreground) 12%, transparent);
+}
+.jc-prose pre {
+  padding: 0.6em 0.8em;
+  border-radius: 6px;
+  overflow: auto;
+  background: color-mix(in oklab, var(--muted-foreground) 8%, transparent);
+}
+.jc-prose pre code {
+  padding: 0;
+  background: none;
+}
+.jc-prose blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 0.8em;
+  color: var(--muted-foreground);
+}
+.jc-prose img {
+  max-width: 100%;
+}
+.jc-prose table {
+  border-collapse: collapse;
+}
+.jc-prose th,
+.jc-prose td {
+  border: 1px solid var(--border);
+  padding: 0.2em 0.5em;
+}
+.jc-prose hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0.8em 0;
+}
+
+.jc-node-editor .cm-editor {
+  outline: none;
+  background: transparent;
+}
+.jc-node-editor .cm-editor.cm-focused {
+  outline: none;
+}
+/* Raw-markdown fallback (Markdown Editor plugin not enabled): reads like the card's prose. */
+.jc-node-textarea {
+  font: inherit;
+  line-height: inherit;
+  color: inherit;
+  caret-color: currentColor;
+}
+
+/* ---- edges ---- */
+
+.jc-edge-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  background: var(--sidebar);
+  color: var(--muted-foreground);
+  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+}
+
+.jc-marquee {
+  position: absolute;
+  pointer-events: none;
+  background: color-mix(in oklab, var(--ring) 10%, transparent);
+  border: calc(1px / var(--canvas-zoom)) solid var(--ring);
+}
+
+/* ---- chrome ---- */
+
+.jc-chrome {
+  position: absolute;
+  z-index: 10;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  background: color-mix(in oklab, var(--card) 85%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.jc-status {
+  top: 10px;
+  right: 10px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.jc-status .jc-save {
+  padding-left: 6px;
+}
+.jc-save::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 6px;
+  vertical-align: 1px;
+  background: color-mix(in oklab, var(--muted-foreground) 50%, transparent);
+}
+.jc-save-saving::before,
+.jc-save-dirty::before {
+  animation: jc-pulse 1s ease-in-out infinite;
+}
+.jc-save-error,
+.jc-save-conflict {
+  color: var(--destructive-text, var(--destructive));
+}
+.jc-save-error::before,
+.jc-save-conflict::before {
+  background: var(--destructive);
+}
+@keyframes jc-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.jc-banner {
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 10px;
+  color: var(--foreground);
+}
+
+.jc-toolbar {
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+}
+.jc-chrome :where(button:not([class])) {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.jc-chrome :where(button:not([class])):hover:not(:disabled) {
+  background: var(--state-hover, var(--accent));
+}
+.jc-chrome :where(button:not([class])):disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.jc-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border);
+}
+.jc-toolbar .jc-swatch {
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0;
+  margin: 0 2px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in oklab, var(--foreground) 15%, transparent);
+}
+.jc-toolbar .jc-swatch:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.jc-toolbar .jc-swatch.is-active {
+  box-shadow:
+    0 0 0 2px var(--card),
+    0 0 0 3.5px var(--foreground);
+}
+.jc-toolbar .jc-swatch-none {
+  background: linear-gradient(
+    135deg,
+    var(--card) 45%,
+    var(--muted-foreground) 45%,
+    var(--muted-foreground) 55%,
+    var(--card) 55%
+  );
+}
+.jc-toolbar .jc-swatch {
+  cursor: pointer;
+}
