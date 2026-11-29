@@ -341,7 +341,7 @@ function Status({ s, rpc, act }: { s: State; rpc: Client; act: Act }) {
           </button>
         ) : (
           current && (
-            <button className="du-iconbtn" aria-label="Rescan" title={`Rescan ${where(current)}`} disabled={off} onClick={() => act(() => rpc.call("scan", { root: current }))}>
+            <button className="du-iconbtn" aria-label="Rescan" title={`Rescan ${where(current)}${s.last && s.last.root === current ? ` · ${s.last.cancelled ? "stopped early" : `scanned ${ago(s.last.at)}`}${s.last.skipped > 0 ? ` · ${s.last.skipped} folders not read` : ""}` : ""}`} disabled={off} onClick={() => act(() => rpc.call("scan", { root: current }))}>
               ↻
             </button>
           )
@@ -362,6 +362,7 @@ function Status({ s, rpc, act }: { s: State; rpc: Client; act: Act }) {
           </button>
         </form>
       )}
+      {(busy || s.phase === "starting" || s.phase === "error" || !current) && (
       <p className="du-line du-muted">
         {busy ? (
           s.phase === "cancelling" ? (
@@ -377,15 +378,11 @@ function Status({ s, rpc, act }: { s: State; rpc: Client; act: Act }) {
           "Starting scanner…"
         ) : s.phase === "error" ? (
           <span className="du-err">{s.error}</span>
-        ) : s.last && s.last.root === current ? (
-          <>
-            {s.last.cancelled ? "Stopped early" : `Scanned ${ago(s.last.at)}`}
-            {s.last.skipped > 0 && ` · ${s.last.skipped} folders not read`}
-          </>
         ) : !current ? (
           `Nothing scanned yet.${s.macos ? " Privacy-protected folders (Photos, Messages, Mail, Desktop, Documents, Downloads) are skipped." : ""}`
         ) : null}
       </p>
+      )}
       {busy && (
         <div className={`du-bar${est ? "" : " indeterminate"}`} aria-hidden="true" title={p?.current}>
           <i style={est ? { width: `${est.frac * 100}%` } : undefined} />
