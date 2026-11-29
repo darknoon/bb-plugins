@@ -82,3 +82,18 @@ it('renders every item in a lane so overflow stays reachable',()=>{
  render(<StatusView board={{revision:1,snapshots:[{...source,items,decisions:[]}]}} storageKey="overflow-test" onAction={()=>{}} onThread={()=>{}}/>);
  fireEvent.click(screen.getByRole('tab',{name:/Platform:/}));expect(screen.getByRole('tabpanel').querySelectorAll('.sc-row')).toHaveLength(7);expect(screen.getByText('Work 7')).toBeTruthy();
 });
+
+it.each(['blocked','ci','deployment'] as const)('surfaces %s failure in collapsed lane and only on the affected row',failure=>{
+ const source=board.snapshots[4],pr=source.items.find(i=>i.kind==='pr')!;
+ const item={...pr,lane:'trainer',activity:'',state:failure==='blocked'?'blocked' as const:'review' as const,ci:failure==='ci'?'failed' as const:undefined,deployment:failure==='deployment'?'failed' as const:undefined};
+ const run={...item,id:'healthy-run',kind:'run' as const,title:'Healthy run',state:'active' as const,ci:undefined,deployment:undefined,prState:undefined};
+ const snapshot={...source,lanes:[{id:'trainer',name:'Trainer'}],items:[item,run],decisions:[]};
+ const {container,rerender}=render(<StatusView board={{revision:1,snapshots:[snapshot]}} storageKey="failure-test" onAction={()=>{}} onThread={()=>{}}/>);
+ expect(screen.getByRole('tab',{name:/Trainer: blocked/}).textContent).toContain('Blocked');
+ expect(container.querySelectorAll('.sc-task-dot.blocked')).toHaveLength(1);expect(screen.getByRole('img',{name:'Work in progress'})).toBeTruthy();
+ if(failure!=='blocked')expect(screen.getByText(failure==='ci'?'Blocked · CI failed':'Blocked · Deploy failed')).toBeTruthy();
+ // Pending choices cannot mask a blocker.
+ rerender(<StatusView board={{revision:2,snapshots:[{...snapshot,decisions:[{...source.decisions[0],lane:'trainer'}]}]}} storageKey="failure-test" onAction={()=>{}} onThread={()=>{}}/>);
+ expect(screen.getByRole('tab',{name:/Trainer: blocked/})).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Collapse status card'}));expect(screen.queryByRole('tabpanel')).toBeNull();expect(screen.getByText('Blocked')).toBeTruthy();
+});

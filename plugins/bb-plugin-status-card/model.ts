@@ -43,4 +43,6 @@ export type Stored=z.infer<typeof storedSchema>;
 export type Layout='lanes'|'parallel'|'agents';
 export const needsApproval=(item:Item)=>item.kind==='pr'&&item.prState==='open'&&item.reviewState!=='approved';
 export const needsAttention=(snapshot:Snapshot,lane:string)=>snapshot.decisions.filter(d=>d.lane===lane).length+snapshot.items.filter(i=>i.lane===lane&&(i.action||needsApproval(i))).length;
-export function laneState(snapshot:Snapshot,lane:string){const items=snapshot.items.filter(i=>i.lane===lane);return items.some(i=>i.state==='blocked')?'blocked':items.some(i=>i.state==='active')?'active':items.some(i=>['queued','waiting','review'].includes(i.state))?'waiting':items.length?'done':'unknown'}
+export const itemBlocked=(item:Item)=>item.state==='blocked'||item.ci==='failed'||item.deployment==='failed';
+export const failureLabel=(item:Item)=>itemBlocked(item)?['Blocked',item.ci==='failed'?'CI failed':'',item.deployment==='failed'?'Deploy failed':''].filter(Boolean).join(' · '):'';
+export function laneState(snapshot:Snapshot,lane:string){const items=snapshot.items.filter(i=>i.lane===lane);return items.some(itemBlocked)?'blocked':items.some(i=>i.state==='active')?'active':items.some(i=>['queued','waiting','review'].includes(i.state))?'waiting':items.length?'done':'unknown'}

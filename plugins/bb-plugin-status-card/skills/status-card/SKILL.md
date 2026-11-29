@@ -6,7 +6,7 @@ Contract v0.4.
 
 Read with `status_card_read`. Create with `status_card_publish` (revision 0); then use `status_card_update` with `snapshotId` and only changed `items`, `decisions`, or `lanes`. Each edit: `{id, expectedVersion, value}`; copy version from `versions[snapshotId][collection][id]`. Null version creates; null value removes; value is the full entry. Omitted entries stay unchanged. Success returns new versions. A conflict applies nothing and returns current conflicting entries + versions; reconcile those and retry. Approval clicks are preserved separately and never invalidate entry versions. Full publish is only for deliberate replacement.
 
-Use stable IDs, real owners, exact timestamped evidence, and verified links. Include pre-PR tasks. Never invent activity; omit filler. Keep CI and PR/deployment state separate. Retain merged PRs until deployment is resolved. Approve on an open PR authorizes merging after rechecking its head and CI.
+Use stable IDs, real owners, exact timestamped evidence, and verified links. Include pre-PR tasks. Never invent activity; omit filler. Keep CI and PR/deployment state separate. Blocked items or failed CI/deploys flag their lane as Blocked; keep healthy runs as separate items. Retain merged PRs until deployment is resolved. Approve on an open PR authorizes merging after rechecking its head and CI.
 
 Decisions need concise context and explicit options; More info is automatic. Normal attention stays green; `priority: important` is yellow, `urgent` red. Reserve urgency for real consequences.
 

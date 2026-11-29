@@ -17,3 +17,10 @@
 .sc-decision-panel p{white-space:pre-line}
 
 .sc-header{display:flex;align-items:center;border-bottom:1px solid var(--border)}.sc-header .sc-lanes{flex:1;min-width:0;border-bottom:0}.sc-collapse{flex:0 0 26px;align-self:stretch;display:flex;align-items:center;justify-content:center;padding:0!important;color:var(--muted-foreground)!important}.sc-collapse:hover{background:var(--accent)}.sc-collapsed .sc-header{border-bottom:0}.sc-collapsed .sc-collapse svg{transform:rotate(-90deg)}
+
+/* Blockers stay legible in either host theme, including the collapsed header. */
+.sc-status.blocked{background:var(--destructive-text,var(--foreground));color:var(--background);font-weight:600}
+.sc-task-dot.blocked{border-color:var(--destructive-text,var(--foreground));color:var(--destructive-text,var(--foreground))}
+.sc-lanes>button>span.sc-lane-alert{flex:none;overflow:visible;color:var(--foreground)}
+.sc-lanes>button:has(.sc-lane-alert){flex-grow:1.6}
+.sc-failure{color:var(--foreground)}
