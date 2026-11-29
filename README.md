@@ -96,3 +96,14 @@ A tiny example of extending the Markdown Editor: highlights `TODO:` and
 ```sh
 bb plugin install git:https://github.com/darknoon/bb-plugins.git@main --plugin markdown-todo-highlight
 ```
+
+## Library
+
+One page for every document your agents wrote in thread storage plus your
+Obsidian and bb Docs vaults: search, type tabs (pages, canvases, HTML, images),
+list and grid views, owning thread per row, recents. Opens files in your
+default editor (pairs with Markdown Editor and Canvas).
+
+```sh
+bb plugin install git:https://github.com/darknoon/bb-plugins.git@main --plugin library
+```

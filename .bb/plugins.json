@@ -9,6 +9,7 @@
     {"name": "status-card", "source": "./plugins/bb-plugin-status-card"},
     {"name": "markdown-editor", "source": "./plugins/markdown-editor"},
     {"name": "json-canvas", "source": "./plugins/json-canvas"},
-    {"name": "markdown-todo-highlight", "source": "./plugins/markdown-todo-highlight"}
+    {"name": "markdown-todo-highlight", "source": "./plugins/markdown-todo-highlight"},
+    {"name": "library", "source": "./plugins/library"}
   ]
 }
