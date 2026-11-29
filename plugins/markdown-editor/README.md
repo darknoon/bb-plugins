@@ -14,6 +14,7 @@ checks out only this folder and runs `npm install --omit=dev`) works.
 | `app.tsx`, `server.ts` | Plugin entries: the opener, and the doc-session RPC + link resolution. |
 | `src/md-editor/` | The CodeMirror editor (`markdownEditor()`, `MdEditorView`, doc sync, commands). |
 | `src/doc-session/` | Read / CAS autosave / watch / 3-way merge session. Canonical copy; see its README. |
+| `src/selection-mention/` | "Add to chat" selection popover (copy of bb's TimelineSelectionMenu) and the `md-selection` mention provider that resolves its pills. |
 | `src/registry/` | The cross-plugin API (`publish.ts`) and its public types (`types.ts`). |
 | `api.d.ts` | Generated, self-contained types for the API. Other plugins copy it. |
 | `dev/` | Vite harness for the editor (`npm run dev`). |

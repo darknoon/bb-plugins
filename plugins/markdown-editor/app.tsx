@@ -13,6 +13,7 @@ import type { DocSession, DocSource } from "./src/doc-session"
 import type { linkTargetMethods } from "./src/rpc"
 import { useSessionDocument } from "./src/session-document"
 import { codeThemeVars } from "./src/code-theme"
+import { SelectionAddToChat, createSelectionTracker } from "./src/selection-mention/SelectionAddToChat"
 import { publishRegistry } from "./src/registry/publish"
 import {
   MARKDOWN_EXTENSIONS,
@@ -30,7 +31,6 @@ const panelTheme = EditorView.theme({
   "&": { height: "100%" },
   ".cm-scroller": { overflow: "auto" },
 })
-const EXTRA_EXTENSIONS = [panelTheme]
 
 const LAYOUT_VARS = {
   "--md-editor-font-size": "15px",
@@ -45,6 +45,8 @@ function MarkdownFileOpener({ path, source, Original, experimental_lineRange }: 
   const navigate = useBbNavigate()
   const rpc = useRpc<typeof linkTargetMethods>()
   const editorRef = useRef<MdEditorViewHandle>(null)
+  const selectionTracker = useMemo(() => createSelectionTracker(), [])
+  const extensions = useMemo(() => [panelTheme, selectionTracker.extension], [selectionTracker])
 
   const previewBaseUrl = session.previewBaseUrl
   const resolveUrl = useCallback((url: string) => resolveAssetUrl(url, previewBaseUrl), [previewBaseUrl])
@@ -97,7 +99,7 @@ function MarkdownFileOpener({ path, source, Original, experimental_lineRange }: 
             ref={editorRef}
             document={doc}
             className="h-full"
-            extensions={EXTRA_EXTENSIONS}
+            extensions={extensions}
             onOpenLink={onOpenLink}
             resolveUrl={resolveUrl}
             dark={codeTheme.mode === "dark"}
@@ -106,6 +108,7 @@ function MarkdownFileOpener({ path, source, Original, experimental_lineRange }: 
           <div className="p-6 text-xs text-muted-foreground">Loading…</div>
         )}
       </div>
+      {doc ? <SelectionAddToChat tracker={selectionTracker} path={path} source={source as DocSource} /> : null}
     </div>
   )
 }
