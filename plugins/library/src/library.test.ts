@@ -7,6 +7,7 @@ import { kindForName, kindsForTab } from "./kinds";
 import { LibraryIndex, folderOf, toWire } from "./library-index";
 import { canvasMeta, htmlMeta, markdownMeta } from "./meta";
 import { queryItems } from "./query";
+import { canvasPreview, markdownPreviewText } from "./preview";
 import {
   createThreadStorageSource,
   createVaultSource,
@@ -307,5 +308,49 @@ describe("format", () => {
     expect(parseSubPath("source/vault-abc")).toEqual({ kind: "source", sourceId: "vault-abc" });
     expect(parseSubPath(encodeURIComponent("project") + "/prj%5F1")).toEqual({ kind: "project", projectId: "prj_1" });
     expect(scopeSubPath({ kind: "source", sourceId: "threads" })).toBe("source/threads");
+  });
+});
+
+describe("card previews", () => {
+  it("strips frontmatter, cuts at a line break and closes an open fence", () => {
+    expect(markdownPreviewText("---\ntitle: X\n---\n# Hi\n\nBody", false)).toBe("# Hi\n\nBody");
+    expect(markdownPreviewText("# Hi\nfull line\nhalf a li", true)).toBe("# Hi\nfull line");
+    expect(markdownPreviewText("# Hi\n```ts\nconst a = 1;\nmore\n", true)).toBe("# Hi\n```ts\nconst a = 1;\nmore\n```");
+    expect(markdownPreviewText("---\ntitle: never closed\nmore: yaml", true)).toBe("");
+  });
+
+  it("returns canvas geometry with groups first and edge anchors", () => {
+    const preview = canvasPreview(
+      JSON.stringify({
+        nodes: [
+          { id: "a", type: "text", text: "# Title\nbody", x: 0, y: 0, width: 100, height: 50 },
+          { id: "b", type: "file", file: "dir/note.md", x: 200, y: 0, width: 100, height: 50, color: "4" },
+          { id: "g", type: "group", label: "Group", x: -20, y: -20, width: 340, height: 100 },
+          { id: "z", type: "text", text: "zero", x: 0, y: 0, width: 0, height: 0 },
+        ],
+        edges: [
+          { id: "e1", fromNode: "a", toNode: "b" },
+          { id: "e2", fromNode: "a", fromSide: "bottom", toNode: "b", toSide: "top" },
+          { id: "e3", fromNode: "a", toNode: "missing" },
+        ],
+      }),
+    );
+    expect(preview?.kind).toBe("canvas");
+    if (preview?.kind !== "canvas") return;
+    expect(preview.nodes.map((node) => node.type)).toEqual(["group", "text", "file"]);
+    expect(preview.nodes[1]?.label).toBe("Title body");
+    expect(preview.nodes[2]?.label).toBe("note.md");
+    expect(preview.edges).toHaveLength(2);
+    expect(preview.edges[0]).toMatchObject({ x1: 100, y1: 25, side1: "right", x2: 200, y2: 25, side2: "left" });
+    expect(preview.edges[1]).toMatchObject({ x1: 50, y1: 50, side1: "bottom", x2: 250, y2: 0, side2: "top" });
+    expect(preview.bounds).toEqual({ x: -20, y: -20, w: 340, h: 100 });
+    expect(canvasPreview("{not json")).toBeNull();
+    expect(canvasPreview(JSON.stringify({ nodes: [] }))).toEqual({ kind: "empty" });
+  });
+});
+
+describe("html titles", () => {
+  it("decodes numeric entities", () => {
+    expect(htmlMeta("<title>Cao&#x27;s &#8212; picks</title>", "x.html").title).toBe("Cao's — picks");
   });
 });

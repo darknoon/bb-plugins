@@ -105,14 +105,20 @@ export function markdownMeta(text: string, fileName: string): ItemMeta {
   };
 }
 
+function codePoint(value: number, fallback: string): string {
+  return value > 0 && value <= 0x10ffff ? String.fromCodePoint(value) : fallback;
+}
+
 function decodeEntities(text: string): string {
   return text
-    .replace(/&amp;/gu, "&")
     .replace(/&lt;/gu, "<")
     .replace(/&gt;/gu, ">")
     .replace(/&quot;/gu, '"')
     .replace(/&#39;|&apos;/gu, "'")
-    .replace(/&nbsp;/gu, " ");
+    .replace(/&nbsp;/gu, " ")
+    .replace(/&#x([0-9a-f]{1,6});/giu, (match, hex: string) => codePoint(Number.parseInt(hex, 16), match))
+    .replace(/&#(\d{1,7});/gu, (match, dec: string) => codePoint(Number.parseInt(dec, 10), match))
+    .replace(/&amp;/gu, "&");
 }
 
 export function htmlMeta(text: string, fileName: string): ItemMeta {

@@ -40,6 +40,7 @@ import { cn } from "@/lib/utils";
 import { libraryContract, type LibraryItemWire, type LibraryScope, type LibrarySort } from "./contract";
 import type { TabId } from "./src/kinds";
 import { formatBytes, formatItemDate, parseSubPath, scopeSubPath } from "./src/format";
+import { LibraryGridCard } from "./src/card";
 
 const PANEL_PATH = "library";
 const PAGE_SIZE = 100;
@@ -136,43 +137,6 @@ function RowThumb({ item }: { item: LibraryItemWire }) {
     );
   }
   return <Icon name={kindIcon(pluginId, item.kind)} className="size-4 text-muted-foreground" aria-hidden />;
-}
-
-/** Card thumbnail: image, a "mini page" of the doc's first lines, or the kind glyph. */
-function CardThumb({ item }: { item: LibraryItemWire }) {
-  const pluginId = usePluginId();
-  const [failed, setFailed] = useState(false);
-  if (item.kind === "image" && !failed) {
-    return (
-      <img
-        src={thumbUrl(pluginId, item)}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        onError={() => setFailed(true)}
-        className="size-full object-cover"
-      />
-    );
-  }
-  if ((item.kind === "markdown" || item.kind === "canvas") && item.lines.length > 0) {
-    return (
-      <div aria-hidden className="mx-auto h-full w-[78%] overflow-hidden rounded-t-sm border-x border-t border-border bg-background px-2.5 pt-2.5 shadow-xs translate-y-3">
-        <div className="truncate text-[9px] font-semibold leading-tight text-foreground">{item.title}</div>
-        <div className="mt-1 space-y-0.5">
-          {item.lines.slice(0, 7).map((line, index) => (
-            <div key={index} className="line-clamp-2 text-[7px] leading-snug text-muted-foreground">
-              {line}
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className="flex size-full items-center justify-center">
-      <Icon name={kindIcon(pluginId, item.kind)} className="size-6 text-subtle-foreground" aria-hidden />
-    </div>
-  );
 }
 
 /** Where the item came from: the owning thread (a link), or its vault. */
@@ -280,37 +244,26 @@ function LibraryRow({ item, now, onOpen }: { item: LibraryItemWire; now: number;
   );
 }
 
+function cardTooltip(item: LibraryItemWire, now: number): string {
+  const owner = item.owner;
+  const from =
+    owner?.kind === "thread"
+      ? (owner.title ?? (owner.deleted ? "Deleted thread" : "Thread"))
+      : item.folder === ""
+        ? item.sourceLabel
+        : `${item.sourceLabel} · ${item.folder}`;
+  return `${item.title}\n${from}\n${formatItemDate(item.modifiedAtMs, now)} · ${formatBytes(item.sizeBytes)}`;
+}
+
 function LibraryCard({ item, now, onOpen }: { item: LibraryItemWire; now: number; onOpen: (item: LibraryItemWire) => void }) {
   const actions = useItemActions(item, onOpen);
   return (
-    <div
-      data-library-card
-      className="group relative flex min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-card text-left transition-[border-color,box-shadow,background-color] duration-150 hover:border-foreground/30 hover:shadow-sm"
-    >
-      <button
-        type="button"
-        aria-label={`Open ${item.title}`}
-        onClick={actions.open}
-        className="absolute inset-0 z-[1] cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      />
-      <div className="pointer-events-none aspect-[4/3] overflow-hidden border-b border-border bg-surface-recessed">
-        <CardThumb item={item} />
-      </div>
-      <div className="pointer-events-none min-w-0 space-y-1 p-3">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{item.title}</span>
-        </div>
-        <div className="truncate text-xs text-muted-foreground">
-          {formatItemDate(item.modifiedAtMs, now)} · {formatBytes(item.sizeBytes)}
-        </div>
-        <div className="pointer-events-auto relative z-[2] flex min-w-0">
-          <ItemOwner item={item} compact />
-        </div>
-      </div>
-      <div className="absolute right-1.5 top-1.5 z-[2] rounded-md bg-card/90 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
-        <ResourceOverflowMenu label={`${item.title} actions`} items={itemMenu(item, actions)} />
-      </div>
-    </div>
+    <LibraryGridCard
+      item={item}
+      tooltip={cardTooltip(item, now)}
+      onOpen={actions.open}
+      menu={<ResourceOverflowMenu label={`${item.title} actions`} items={itemMenu(item, actions)} />}
+    />
   );
 }
 
@@ -395,7 +348,7 @@ function LibraryPage({ subPath }: PluginNavPanelProps) {
             ))}
           </ResourceListPanel>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-2.5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(12.5rem,1fr))] gap-x-4 gap-y-5 px-1 pt-1">
             {items.map((item) => (
               <LibraryCard key={item.id} item={item} now={now} onOpen={open} />
             ))}

@@ -5,7 +5,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -19,6 +19,13 @@ import {
 } from "./contract";
 import { IMAGE_CONTENT_TYPES, extensionOf } from "./src/kinds";
 import { LibraryIndex, type ThreadInfo } from "./src/library-index";
+import {
+  CANVAS_PREVIEW_MAX_BYTES,
+  MARKDOWN_PREVIEW_BYTES,
+  canvasPreview,
+  markdownPreviewText,
+  type ItemPreview,
+} from "./src/preview";
 import { queryItems, searchTokens } from "./src/query";
 import {
   createThreadStorageSource,
@@ -334,7 +341,29 @@ export default async function plugin(bb: BbPluginApi) {
     const wantThumb = c.req.query("thumb") === "1";
     await ready();
     const found = index.get(id);
-    if (found === undefined || found.item.kind !== "image" || found.item.localPath === null) {
+    if (found === undefined || found.item.localPath === null) {
+      return new Response("Not found", { status: 404 });
+    }
+    if (found.item.kind === "html") {
+      // Grid card preview in a sandboxed iframe. Scripts may run (many agent
+      // pages build their DOM in JS, and bb's own HTML preview allows them),
+      // but never same-origin; the CSP sandbox holds if opened directly too.
+      try {
+        const body = await readFile(found.item.localPath);
+        return new Response(body, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "private, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox allow-scripts",
+          },
+        });
+      } catch {
+        return new Response("Not found", { status: 404 });
+      }
+    }
+    if (found.item.kind !== "image") {
       return new Response("Not found", { status: 404 });
     }
     const ext = extensionOf(found.item.path);
@@ -359,6 +388,57 @@ export default async function plugin(bb: BbPluginApi) {
     } catch {
       return new Response("Not found", { status: 404 });
     }
+  });
+
+  // Grid card previews: a Markdown snippet, or a canvas's node geometry.
+  // Clients put the item's mtime in the URL, so a cached answer is never stale.
+  async function readPrefix(filePath: string, bytes: number): Promise<{ text: string; truncated: boolean }> {
+    const handle = await open(filePath, "r");
+    try {
+      const buffer = Buffer.alloc(bytes + 1);
+      const { bytesRead } = await handle.read(buffer, 0, bytes + 1, 0);
+      const truncated = bytesRead > bytes;
+      const text = new TextDecoder("utf-8", { fatal: false }).decode(buffer.subarray(0, Math.min(bytesRead, bytes)));
+      return { text, truncated };
+    } finally {
+      await handle.close();
+    }
+  }
+
+  async function itemPreview(kind: string, filePath: string, sizeBytes: number): Promise<ItemPreview> {
+    if (sizeBytes === 0) return { kind: "empty" };
+    if (kind === "markdown") {
+      const { text, truncated } = await readPrefix(filePath, MARKDOWN_PREVIEW_BYTES);
+      const body = markdownPreviewText(text, truncated);
+      return body === "" ? { kind: "empty" } : { kind: "markdown", text: body };
+    }
+    if (kind === "canvas" && sizeBytes <= CANVAS_PREVIEW_MAX_BYTES) {
+      return canvasPreview(await readFile(filePath, "utf8")) ?? { kind: "empty" };
+    }
+    return { kind: "empty" };
+  }
+
+  bb.http.route("GET", "/preview", async (c) => {
+    const id = c.req.query("id") ?? "";
+    await ready();
+    const found = index.get(id);
+    if (found === undefined || found.item.localPath === null) {
+      return new Response("Not found", { status: 404 });
+    }
+    let preview: ItemPreview;
+    try {
+      preview = await itemPreview(found.item.kind, found.item.localPath, found.item.sizeBytes);
+    } catch {
+      preview = { kind: "empty" };
+    }
+    return new Response(JSON.stringify(preview), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "private, max-age=86400",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   });
 
   // @-mention any library item from the composer.
