@@ -18,7 +18,6 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import {
   ResourceCollectionPage,
-  ResourceCollectionViewport,
   ResourceControlButton,
   ResourceListPanel,
   ResourceListState,
@@ -30,6 +29,7 @@ import {
   type ResourceOverflowMenuItem,
 } from "@/components/ui/resource-list";
 import { ResourceInfiniteScrollSentinel } from "@/components/ui/resource-pagination";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { CHROME_SECTION_LABEL_CLASS } from "@/components/ui/chrome-style-tokens";
 import {
   PROJECT_LIST_ACTION_BUTTON_CLASS,
@@ -365,8 +365,21 @@ function LibraryPage({ subPath }: PluginNavPanelProps) {
 
   const status = data?.status ?? sidebar.data?.status;
   return (
-    <div className="h-full min-h-0 flex-1 overflow-hidden">
-      <div className="mx-auto box-border flex h-full min-h-0 w-full max-w-5xl flex-col px-4 pb-4 pt-3 md:px-5 md:pt-4">
+    // One scroller for the whole page, full panel width, so its scrollbar sits at the
+    // panel's edge and the header (tabs, search) scrolls away with the results instead
+    // of the results scrolling in an inset box under it.
+    <ScrollArea
+      type="scroll"
+      scrollHideDelay={600}
+      className="h-full min-h-0 flex-1"
+      scrollbarClassName="w-2"
+      viewportProps={{
+        id: "library-results",
+        className: "overscroll-contain",
+        "data-resource-collection-scroll": true,
+      }}
+    >
+      <div className="mx-auto box-border flex w-full max-w-5xl flex-col px-4 pb-4 pt-3 md:px-5 md:pt-4">
         <ResourceCollectionPage
           id="library"
           description={scopeDescription(scope, sidebar.data)}
@@ -397,10 +410,8 @@ function LibraryPage({ subPath }: PluginNavPanelProps) {
             </>
           }
         >
-          <ResourceCollectionViewport
-            scrollId="library-results"
-            bandClassName={PAGE_BAND_CLASSES}
-            toolbar={
+          <div className="flex flex-col gap-5">
+            <div className={PAGE_BAND_CLASSES}>
               <ResourceToolbar
                 searchValue={text}
                 searchPlaceholder="Search titles, paths and threads"
@@ -429,13 +440,12 @@ function LibraryPage({ subPath }: PluginNavPanelProps) {
                   </>
                 }
               />
-            }
-          >
+            </div>
             <div className={cn(PAGE_BAND_CLASSES, "pb-2")}>{body}</div>
-          </ResourceCollectionViewport>
+          </div>
         </ResourceCollectionPage>
       </div>
-    </div>
+    </ScrollArea>
   );
 }
 

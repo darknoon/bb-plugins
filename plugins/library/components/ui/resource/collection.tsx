@@ -46,13 +46,13 @@ export function ResourceCollectionPage<Mode extends string>({
   return (
     <div className="flex h-full min-h-0 flex-col gap-5">
       {}
-      <div className="md:pr-3">
+      <div>
         <div className={bandClassName}>
           <ResourceTabDescription>{description}</ResourceTabDescription>
         </div>
       </div>
       {hasModes || actions !== undefined ? (
-        <div className="@container/resource-collection-modes md:pr-3">
+        <div className="@container/resource-collection-modes">
           <div
             className={cn(
               "flex flex-wrap items-center justify-between gap-2",
