@@ -101,6 +101,8 @@ function sector(cx: number, cy: number, r0: number, r1: number, a0: number, a1: 
 }
 /** Gap between segments, in chart units (the chart is 520 wide). */
 const GAP = 2;
+// Outline stroke is 2 wide; centring it 0.75 out overlaps the fill by 0.25 so no seam shows.
+const HOT = 0.75;
 function fill(a: Arc) {
   const k = a.node.kind;
   if (k === "free") return "hsl(220 10% 90%)";
@@ -203,7 +205,7 @@ function Sunburst({
           const outer = Math.min(c - 4, r0 + d * w - GAP / 2);
           if (outer - inner < 0.5) return null;
           const geo = sector(c, c, inner, outer, b0, b1, GAP / 2);
-          if (hot === a.node.path) hotGeo = sector(c, c, inner - 1.5, outer + 1.5, b0, b1, GAP / 2 - 1.5);
+          if (hot === a.node.path) hotGeo = sector(c, c, inner - HOT, outer + HOT, b0, b1, GAP / 2 - HOT);
           const opacity = Math.min(1, d, RINGS + 1 - d);
           return (
             <g key={a.node.path} style={{ opacity }} className="du-arcg">
