@@ -79,13 +79,14 @@ async function hostFor(bb: BbPluginApi, source: Source) {
 async function findVault(bb: BbPluginApi, hostId: string | null, absDir: string, stopAt: string): Promise<string | null> {
   let dir = absDir
   for (let i = 0; i < 12; i++) {
-    for (const probe of ["app.json", "appearance.json", "workspace.json", "core-plugins.json"]) {
-      try {
-        await bb.sdk.files.read({ hostId: hostId ?? undefined, path: posix.join(dir, ".obsidian", probe) })
-        return dir
-      } catch {
-        /* not here */
-      }
+    // A vault is any folder containing a `.obsidian/` directory. Don't probe for specific
+    // config files: synced or fresh vaults can have an empty or near-empty `.obsidian/`.
+    // files.list returns [] for a missing path, so read the folder instead: the host
+    // answers "Path is a directory" (400) when it exists and "does not exist" (404) otherwise.
+    try {
+      await bb.sdk.files.read({ hostId: hostId ?? undefined, path: posix.join(dir, ".obsidian") })
+    } catch (error) {
+      if (/is a directory/i.test(error instanceof Error ? error.message : String(error))) return dir
     }
     if (dir === stopAt || dir === "/" || !dir.startsWith(stopAt)) break
     dir = posix.dirname(dir)
