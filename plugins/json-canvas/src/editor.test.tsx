@@ -359,6 +359,88 @@ describe("CanvasEditor", () => {
     expect(nodes.find(n => n.type === "link" && n.url === "https://jsoncanvas.org/spec")).toBeTruthy()
   })
 
+  const clipboard = () => {
+    const data = new Map<string, string>()
+    return {
+      files: [] as File[],
+      getData: (type: string) => data.get(type) ?? "",
+      setData: (type: string, value: string) => void data.set(type, value),
+    }
+  }
+
+  it("copies cards with their edges as new cards, and leaves the originals alone", async () => {
+    const { disk, container } = setup()
+    const viewport = container.querySelector(".jc-viewport")!
+    const before = parseCanvas(disk.content)
+    const clipboardData = clipboard()
+    act(() => {
+      fireEvent.keyDown(viewport, { key: "a", metaKey: true, ctrlKey: true })
+    })
+    act(() => {
+      fireEvent.copy(viewport, { clipboardData })
+    })
+    expect(clipboardData.getData("text/plain")).toContain("Cmd-, and the ellipsis menu")
+    act(() => {
+      fireEvent.paste(viewport, { clipboardData })
+    })
+    await act(() => sleep(700))
+    const after = parseCanvas(disk.content)
+    expect(after.nodes.slice(0, before.nodes.length)).toEqual(before.nodes)
+    expect(after.nodes).toHaveLength(before.nodes.length * 2)
+    expect(after.edges).toHaveLength(before.edges.length * 2)
+    const ids = new Set(after.nodes.map(n => n.id))
+    expect(ids.size).toBe(after.nodes.length)
+    const fresh = new Set(after.nodes.slice(before.nodes.length).map(n => n.id))
+    for (const e of after.edges.slice(before.edges.length)) expect(fresh.has(e.fromNode) && fresh.has(e.toNode)).toBe(true)
+  })
+
+  it("cut removes the card, paste brings it back, and undo steps back through both", async () => {
+    const { disk, node, container } = setup()
+    const viewport = container.querySelector(".jc-viewport")!
+    const clipboardData = clipboard()
+    drag(node("settings"), 0, 0)
+    act(() => {
+      fireEvent.cut(viewport, { clipboardData })
+    })
+    await act(() => sleep(700))
+    expect(parseCanvas(disk.content).nodes.some(n => n.id === "settings")).toBe(false)
+    act(() => {
+      fireEvent.paste(viewport, { clipboardData })
+    })
+    await act(() => sleep(700))
+    expect(parseCanvas(disk.content).nodes.at(-1)!.text).toBe("Cmd-, and the ellipsis menu open one shared Settings tab.")
+    for (let i = 0; i < 2; i++)
+      act(() => {
+        fireEvent.keyDown(viewport, { key: "z", metaKey: true, ctrlKey: true })
+      })
+    await act(() => sleep(700))
+    expect(disk.content).toBe(FIXTURE)
+  })
+
+  it("leaves copy and cut to the browser while editing a card, or with nothing selected", async () => {
+    const { disk, node, container } = setup()
+    const clipboardData = clipboard()
+    expect(fireEvent.copy(container.querySelector(".jc-viewport")!, { clipboardData })).toBe(true)
+    act(() => {
+      fireEvent.doubleClick(node("settings"))
+    })
+    const textarea = node("settings").querySelector("textarea")!
+    expect(fireEvent.cut(textarea, { clipboardData })).toBe(true)
+    expect(clipboardData.getData("text/plain")).toBe("")
+    expect(disk.content).toBe(FIXTURE)
+  })
+
+  it("pasted plain text becomes a text card", async () => {
+    const { disk, container } = setup()
+    const clipboardData = clipboard()
+    clipboardData.setData("text/plain", "A pasted note")
+    act(() => {
+      fireEvent.paste(container.querySelector(".jc-viewport")!, { clipboardData })
+    })
+    await act(() => sleep(700))
+    expect(parseCanvas(disk.content).nodes.at(-1)).toMatchObject({ type: "text", text: "A pasted note" })
+  })
+
   it("attach without an upload handler offers links only", () => {
     const { container } = setup()
     act(() => {

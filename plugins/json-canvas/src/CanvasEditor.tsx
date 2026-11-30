@@ -9,6 +9,7 @@ import { CanvasEdgeLabel, CanvasEdgeView } from "./canvas/CanvasEdgeView"
 import { CanvasNodeView, type ResizeHandle } from "./canvas/CanvasNodeView"
 import { getAbstractionLevel, type AbstractionLevel } from "./canvas/abstraction"
 import { ACCENT_COLORS } from "./canvas/colors"
+import { clipCenter, clipSelection, cloneClip, readClip, writeClip, type CanvasClip } from "./canvas/clipboard"
 import { computeBounds, newId, nodesInGroup, type CanvasNode } from "./canvas/types"
 import { useCanvasViewport, type CanvasRect, type ViewportState } from "./canvas/useCanvasViewport"
 import { AttachMenu, ICON_BUTTON, StickyNoteIcon, ZoomControls, normalizeUrl } from "./CanvasChrome"
@@ -68,6 +69,12 @@ function viewportCenter(stateRef: RefObject<ViewportState>, el: HTMLElement | nu
   const w = el?.clientWidth ?? 400
   const h = el?.clientHeight ?? 600
   return { x: (scrollX + w / 2) / zoom, y: (scrollY + h / 2) / zoom }
+}
+
+/** A card roughly big enough for pasted text, capped so long text scrolls instead. */
+function textCardSize(text: string) {
+  const lines = text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 45)), 0)
+  return { width: 400, height: Math.min(600, Math.max(60, snapVal(lines * 24 + 40))) }
 }
 
 function isTypingTarget(t: EventTarget | null): boolean {
@@ -232,7 +239,7 @@ export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalAppl
 
   /** Add file/link cards centred on `at` (default: viewport centre), cascading when several. */
   const addCards = useCallback(
-    (cards: Array<Pick<CanvasNode, "type" | "file" | "url" | "width" | "height">>, at?: { x: number; y: number }) => {
+    (cards: Array<Pick<CanvasNode, "type" | "text" | "file" | "url" | "width" | "height">>, at?: { x: number; y: number }) => {
       if (!canvasDoc.editable || cards.length === 0) return
       const c = at ?? viewportCenter(stateRef, containerEl)
       const ids = cards.map((card, i) => {
@@ -269,6 +276,36 @@ export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalAppl
   const addLink = useCallback(
     (url: string, at?: { x: number; y: number }) => addCards([{ type: "link", url, width: 400, height: 300 }], at),
     [addCards],
+  )
+
+  /** Paste copied cards: beside the originals when those are still in view, else centred. */
+  const pasteCountRef = useRef({ key: "", count: 0 })
+  const pasteClip = useCallback(
+    (clip: CanvasClip) => {
+      const key = JSON.stringify(clip)
+      const count = pasteCountRef.current.key === key ? pasteCountRef.current.count + 1 : 1
+      pasteCountRef.current = { key, count }
+      const view = viewportCenter(stateRef, containerEl)
+      const { zoom } = stateRef.current
+      const halfW = (containerEl?.clientWidth ?? 400) / 2 / zoom
+      const halfH = (containerEl?.clientHeight ?? 600) / 2 / zoom
+      const c = clipCenter(clip)
+      const here = new Set(canvasDoc.canvas.nodes.map(n => n.id))
+      const beside =
+        clip.nodes.some(n => here.has(n.id)) && Math.abs(c.x - view.x) < halfW && Math.abs(c.y - view.y) < halfH
+      const step = count * SNAP
+      const pasted = beside
+        ? cloneClip(clip, step, step)
+        : cloneClip(clip, snapVal(view.x - c.x) + step - SNAP, snapVal(view.y - c.y) + step - SNAP)
+      canvasDoc.applyEdit(data => ({
+        ...data,
+        nodes: [...data.nodes, ...pasted.nodes],
+        edges: [...data.edges, ...pasted.edges],
+      }))
+      setSelectedIds(new Set(pasted.nodes.map(n => n.id)))
+      setEditingNodeId(null)
+    },
+    [canvasDoc, stateRef, containerEl],
   )
 
   const deleteSelected = useCallback(() => {
@@ -337,7 +374,7 @@ export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalAppl
     return () => containerEl.removeEventListener("keydown", onKeyDown)
   }, [containerEl, canvasDoc, deleteSelected, setZoom, stateRef, stopEditing, startEditing, fit, addTextNode])
 
-  // Drop files onto the canvas (at the drop point); paste files or a URL (at the centre).
+  // Copy and cut the selected cards; paste cards, files, a URL or text. Drop files at the point.
   useEffect(() => {
     if (!containerEl) return
     const onDragOver = (e: DragEvent) => {
@@ -356,8 +393,33 @@ export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalAppl
         y: (e.clientY - rect.top + scrollY) / zoom,
       })
     }
+    const copySelection = (e: ClipboardEvent): CanvasClip | null => {
+      // Inside a card's editor the browser copies text; only whole cards are ours.
+      if (isTypingTarget(e.target) || !e.clipboardData || selectedIdsRef.current.size === 0) return null
+      const clip = clipSelection(canvasDoc.canvas, selectedIdsRef.current)
+      writeClip(e.clipboardData, clip)
+      e.preventDefault()
+      return clip
+    }
+    const onCopy = (e: ClipboardEvent) => {
+      copySelection(e)
+    }
+    const onCut = (e: ClipboardEvent) => {
+      if (!canvasDoc.editable) return
+      const clip = copySelection(e)
+      if (!clip) return
+      canvasDoc.deleteNodes(new Set(clip.nodes.map(n => n.id)))
+      setSelectedIds(new Set())
+      setEditingNodeId(null)
+    }
     const onPaste = (e: ClipboardEvent) => {
       if (isTypingTarget(e.target) || !canvasDoc.editable) return
+      const clip = e.clipboardData ? readClip(e.clipboardData) : null
+      if (clip) {
+        e.preventDefault()
+        pasteClip(clip)
+        return
+      }
       const files = [...(e.clipboardData?.files ?? [])]
       if (files.length && onAttachFile) {
         e.preventDefault()
@@ -369,8 +431,13 @@ export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalAppl
       if (url) {
         e.preventDefault()
         addLink(url)
+      } else if (text) {
+        e.preventDefault()
+        addCards([{ type: "text", text, ...textCardSize(text) }])
       }
     }
+    containerEl.addEventListener("copy", onCopy)
+    containerEl.addEventListener("cut", onCut)
     containerEl.addEventListener("dragover", onDragOver)
     containerEl.addEventListener("drop", onDrop)
     containerEl.addEventListener("paste", onPaste)
@@ -378,8 +445,10 @@ export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalAppl
       containerEl.removeEventListener("dragover", onDragOver)
       containerEl.removeEventListener("drop", onDrop)
       containerEl.removeEventListener("paste", onPaste)
+      containerEl.removeEventListener("copy", onCopy)
+      containerEl.removeEventListener("cut", onCut)
     }
-  }, [containerEl, onAttachFile, attachFiles, addLink, canvasDoc, stateRef])
+  }, [containerEl, onAttachFile, attachFiles, addLink, addCards, pasteClip, canvasDoc, stateRef])
 
   const clientToCanvas = useCallback(
     (clientX: number, clientY: number, containerRect: DOMRect) => {
