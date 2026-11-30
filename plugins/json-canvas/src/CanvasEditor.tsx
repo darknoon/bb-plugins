@@ -576,9 +576,9 @@ export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalAppl
         <div
           ref={contentRef}
           className="relative"
-          style={{ transformOrigin: "0 0", width: 10000, height: 10000, "--canvas-zoom": zoom } as React.CSSProperties}
+          style={{ transformOrigin: "0 0", width: 1, height: 1, "--canvas-zoom": zoom } as React.CSSProperties}
         >
-          <svg className="absolute inset-0 pointer-events-none" style={{ width: 10000, height: 10000, overflow: "visible" }}>
+          <svg className="absolute left-0 top-0 pointer-events-none" style={{ width: 1, height: 1, overflow: "visible" }}>
             {canvas.edges.map(edge => (
               <CanvasEdgeView key={edge.id} edge={edge} from={nodeMap.get(edge.fromNode)} to={nodeMap.get(edge.toNode)} />
             ))}

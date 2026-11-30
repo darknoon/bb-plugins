@@ -596,7 +596,7 @@ export const LibraryGridCard = memo(function LibraryGridCard({
           onClick={onOpen}
           className="absolute inset-0 z-[1] cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         />
-        <div className="absolute right-1.5 top-1.5 z-[2] rounded-md bg-background/85 opacity-0 shadow-xs backdrop-blur-sm transition-opacity group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
+        <div className="absolute right-1.5 top-1.5 z-[2] rounded-md bg-background opacity-0 shadow-xs transition-opacity group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
           {menu}
         </div>
       </div>
