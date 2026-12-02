@@ -422,6 +422,7 @@ function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
   rpc: Client;
   inSet: Suggestion | undefined;
 }) {
+  const nav = useBbNavigate();
   const real = n.kind === "dir" || n.kind === "file";
   const canDive = n.kind === "dir" && n.hasChildren;
   return (
@@ -430,10 +431,17 @@ function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
       onPointerEnter={(e) => e.pointerType === "mouse" && setHot(n.path)}
       onPointerLeave={(e) => e.pointerType === "mouse" && setHot(null)}
     >
-      <button className="link du-name" disabled={!canDive} onClick={() => open(n)} title={real ? n.path : n.name}>
-        {nm(n)}
-        {canDive && <span className="du-chev">›</span>}
-      </button>
+      <span className="du-namecell">
+        <button className="link du-name" disabled={!canDive} onClick={() => open(n)} title={real ? n.path : n.name}>
+          <span className="du-nametext">{nm(n)}</span>
+          {canDive && <span className="du-chev">›</span>}
+        </button>
+        {n.threadId && (
+          <button className="du-thread" aria-label={`Open thread ${nm(n)}`} title="Open the thread that owns this folder" onClick={() => nav.toThread(n.threadId!, { split: true })}>
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 3.5h10v7H7l-3 2.5v-2.5H3z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
+          </button>
+        )}
+      </span>
       {n.kind === "skipped" || n.kind === "error" ? (
         <span className="du-skip">
           <span className="du-reason">{n.reason}</span>

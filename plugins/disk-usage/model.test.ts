@@ -49,9 +49,10 @@ it("annotate copies host titles onto matching folders only", () => {
       { name: "thr_a", path: "/s/thr_a", size: 2, files: 1, kind: "dir" },
       { name: "2 small", path: "/s/thr_b", size: 1, files: 1, kind: "small" },
     ] },
-    new Map([["/s/thr_a", "Fix login"], ["/s/thr_b", "nope"]]),
+    new Map([["/s/thr_a", { title: "Fix login", threadId: "thr_a" }], ["/s/thr_b", { title: "nope" }]]),
   );
   expect(v.title).toBeUndefined();
   expect(v.children![0].title).toBe("Fix login");
+  expect(v.children![0].threadId).toBe("thr_a");
   expect(v.children![1].title).toBeUndefined();
 });

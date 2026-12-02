@@ -385,7 +385,24 @@
 .du-name:not(:disabled) {
   cursor: pointer;
 }
+.du-namecell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  align-self: stretch;
+}
+.du-namecell .du-name {
+  min-width: 0;
+}
+.du-nametext {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
 .du-chev {
+  flex: none;
   color: var(--muted-foreground);
   font-size: 18px;
   line-height: 1;
@@ -815,4 +832,22 @@
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted-foreground);
+}
+
+.du .du-thread {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.du .du-thread:hover {
+  background: var(--muted);
+  color: var(--foreground);
 }
