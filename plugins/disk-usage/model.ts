@@ -14,6 +14,18 @@ export interface ViewNode {
   children?: ViewNode[];
   scannedAt?: number;
   scanRoot?: string;
+  /** Friendlier name from the host app (e.g. a bb thread title); never set by the core. */
+  title?: string;
+}
+
+/** Copy titles for known paths onto a view tree. */
+export function annotate(n: ViewNode, titles: ReadonlyMap<string, string>): ViewNode {
+  const t = titles.get(n.path);
+  return {
+    ...n,
+    ...(t && n.kind !== "rest" && n.kind !== "small" ? { title: t } : {}),
+    ...(n.children ? { children: n.children.map((c) => annotate(c, titles)) } : {}),
+  };
 }
 
 export const isWithin = (child: string, parent: string) =>
@@ -50,7 +62,7 @@ export function outline(n: ViewNode, indent = ""): string {
   const tag = n.kind === "dir" ? "" : ` [${n.kind}${n.reason ? `: ${n.reason}` : ""}]`;
   const label = n.kind === "rest" || n.kind === "small" ? n.name : n.path;
   const size = n.kind === "skipped" ? "     ?" : fmtBytes(n.size).padStart(9);
-  const lines = [`${indent}${size}  ${label}${tag}`];
+  const lines = [`${indent}${size}  ${label}${tag}${n.title ? `  (${n.title})` : ""}`];
   for (const c of n.children ?? []) lines.push(outline(c, indent + "  "));
   return lines.join("\n");
 }

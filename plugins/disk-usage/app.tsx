@@ -36,6 +36,8 @@ function ago(t: number) {
 const clip = (t: string, n: number) => (t.length > n ? "…" + t.slice(t.length - n + 1) : t);
 const parentOf = (p: string) => (p.lastIndexOf("/") <= 0 ? "/" : p.slice(0, p.lastIndexOf("/")));
 const tilde = (p: string, home: string) => (p === home ? "~" : p.startsWith(home + "/") ? "~" + p.slice(home.length) : p);
+/** Display name: a host-supplied title (e.g. a bb thread title) beats the folder name. */
+const nm = (n: ViewNode) => n.title || n.name;
 const baseName = (p: string) => (p === "/" ? "/" : p.slice(p.lastIndexOf("/") + 1));
 const within = (c: string, p: string) => c === p || c.startsWith(p === "/" ? "/" : p + "/");
 const ACTIVE = new Set(["open", "queued", "removing"]);
@@ -223,7 +225,7 @@ function Sunburst({
         <g className={`du-center${onUp ? " up" : ""}`} data-center>
           <circle cx={c} cy={c} r={r0 - 3} />
           <text x={c} y={c - 14} className="du-c-name">
-            {label.name.length > 20 ? label.name.slice(0, 19) + "…" : label.name}
+            {nm(label).length > 20 ? nm(label).slice(0, 19) + "…" : nm(label)}
           </text>
           <text x={c} y={c + 14} className="du-c-size">
             {fmt(label.size)}
@@ -237,7 +239,8 @@ function Sunburst({
       </svg>
       {shown && press && (
         <div className="du-tip" style={{ left: press.x, top: press.y }}>
-          <b>{shown.name}</b>
+          <b>{nm(shown)}</b>
+          {shown.title && <span>{shown.name}</span>}
           <span>
             {fmt(shown.size)}
             {shown.kind === "dir" && shown.hasChildren ? " · lift to open" : ""}
@@ -428,7 +431,7 @@ function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
       onPointerLeave={(e) => e.pointerType === "mouse" && setHot(null)}
     >
       <button className="link du-name" disabled={!canDive} onClick={() => open(n)} title={real ? n.path : n.name}>
-        {n.name}
+        {nm(n)}
         {canDive && <span className="du-chev">›</span>}
       </button>
       {n.kind === "skipped" || n.kind === "error" ? (
@@ -619,13 +622,13 @@ function DiskUsage() {
    */
   const discuss = (n: ViewNode) => {
     try {
-      const pill = { provider: "folder", id: n.path, label: `${n.name || n.path} · ${fmt(n.size)}` };
+      const pill = { provider: "folder", id: n.path, label: `${nm(n) || n.path} · ${fmt(n.size)}` };
       if (chatThread) {
         composer.insert([pill, " "], { at: "end" });
         try {
           composer.focus();
         } catch {}
-        setMsg({ text: `Added ${n.name} to the message box of the chat next to this panel` });
+        setMsg({ text: `Added ${nm(n)} to the message box of the chat next to this panel` });
       } else {
         composer.insert([pill, " What can I safely delete here?"], { at: "end" });
         pageNav.toCompose({ focusPrompt: true });
@@ -635,12 +638,15 @@ function DiskUsage() {
     }
   };
 
+  /** Titles of folders seen so far, for the breadcrumbs. */
+  const seen = useRef(new Map<string, string>());
   const disks = useRef<State["disks"]>([]);
   disks.current = s?.disks ?? [];
   /** Fetch a view; at a disk's top level, add the disk's free space as one more wedge. */
   const load = useCallback(
     async (p: string) => {
       const v = await rpc.call("view", { path: p, depth: RINGS });
+      for (const n of [v, ...(v.children ?? [])]) if (n.title) seen.current.set(n.path, n.title);
       const d = disks.current.find((x) => x.path === v.path);
       if (!d || d.free <= 0) return v;
       return { ...v, children: [...(v.children ?? []), { name: "Free space", path: ":free", kind: "free" as const, size: d.free, files: 0 }] };
@@ -793,7 +799,7 @@ function DiskUsage() {
                 <span key={c} className="du-crumb">
                   {i > 0 && <span className="du-sep">›</span>}
                   <button className="link" disabled={c === view.path} onClick={() => go(c)}>
-                    {i === 0 ? tilde(c, s.home) : c.slice(c.lastIndexOf("/") + 1)}
+                    {i === 0 ? tilde(c, s.home) : (seen.current.get(c) ?? c.slice(c.lastIndexOf("/") + 1))}
                   </button>
                 </span>
               ))}
@@ -813,7 +819,7 @@ function DiskUsage() {
           <section className="du-side">
             <div className="du-tabs" role="tablist">
               <button role="tab" aria-selected={tab === "folder"} onClick={() => setTab("folder")}>
-                {view.name || "Folder"} <span className="du-muted">{fmt(view.size)}</span>
+                {nm(view) || "Folder"} <span className="du-muted">{fmt(view.size)}</span>
               </button>
               <button role="tab" aria-selected={tab === "set"} onClick={() => setTab("set")}>
                 Delete set

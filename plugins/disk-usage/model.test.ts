@@ -3,7 +3,7 @@ import { mkdtempSync, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { cacheFile, checkRemovable, fmtBytes, outline } from "./model";
+import { annotate, cacheFile, checkRemovable, fmtBytes, outline } from "./model";
 
 describe("checkRemovable", () => {
   const root = "/Users/a",
@@ -41,4 +41,17 @@ it("formats sizes and outlines", () => {
   expect(fmtBytes(999)).toBe("999 B");
   expect(fmtBytes(1_234_000_000)).toBe("1.2 GB");
   expect(outline({ name: "r", path: "/r", size: 2000, files: 1, kind: "dir", children: [{ name: "Messages", path: "/r/Messages", size: 0, files: 0, kind: "skipped", reason: "Privacy" }] })).toContain("[skipped: Privacy]");
+});
+
+it("annotate copies host titles onto matching folders only", () => {
+  const v = annotate(
+    { name: "s", path: "/s", size: 3, files: 1, kind: "dir", children: [
+      { name: "thr_a", path: "/s/thr_a", size: 2, files: 1, kind: "dir" },
+      { name: "2 small", path: "/s/thr_b", size: 1, files: 1, kind: "small" },
+    ] },
+    new Map([["/s/thr_a", "Fix login"], ["/s/thr_b", "nope"]]),
+  );
+  expect(v.title).toBeUndefined();
+  expect(v.children![0].title).toBe("Fix login");
+  expect(v.children![1].title).toBeUndefined();
 });

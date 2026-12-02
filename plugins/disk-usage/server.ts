@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { cacheFile, checkRemovable, fmtBytes, outline, type ViewNode } from "./model";
+import { annotate, cacheFile, checkRemovable, fmtBytes, outline, type ViewNode } from "./model";
 
 const progressSchema = z.object({
   files: z.number(),
@@ -118,6 +118,53 @@ export default function diskUsage(bb: BbPluginApi) {
     db.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(k, JSON.stringify(v));
 
   const home = os.homedir();
+
+  // ---- bb folder titles: thread-storage/<thread> and thread workspaces get the thread's title.
+  // Only this plugin knows about bb; the Rust core just reports paths.
+  let titles = new Map<string, string>();
+  let titlesAt = 0;
+  let titlesJob: Promise<void> | null = null;
+  async function loadTitles() {
+    const threads: { id: string; environmentId: string | null; title: string | null; titleFallback?: string | null; updatedAt: number }[] = [];
+    for (const archived of [false, true])
+      for (let offset = 0; ; offset += 200) {
+        const page = await bb.sdk.threads.list({ limit: 200, offset, archived, includeHidden: true });
+        threads.push(...(page as typeof threads));
+        if (page.length < 200) break;
+      }
+    const name = (t: (typeof threads)[number]) => (t.title || t.titleFallback || "").trim().slice(0, 80);
+    const byId = new Map(threads.map((t) => [t.id, t]));
+    const byEnv = new Map<string, (typeof threads)[number]>();
+    for (const t of threads) {
+      const prev = t.environmentId ? byEnv.get(t.environmentId) : undefined;
+      if (t.environmentId && name(t) && (!prev || t.updatedAt > prev.updatedAt)) byEnv.set(t.environmentId, t);
+    }
+    const next = new Map<string, string>();
+    for (let offset = 0; ; offset += 200) {
+      const page = await bb.sdk.environments.list({ limit: 200, offset });
+      for (const e of page) {
+        // Project checkouts keep their folder name; per-thread workspaces get the thread title.
+        if (!e.isWorktree && e.workspaceProvisionType !== "personal") continue;
+        const t = byEnv.get(e.id);
+        if (t && e.path) next.set(e.path, name(t));
+      }
+      if (page.length < 200) break;
+    }
+    const storage = process.env.BB_THREAD_STORAGE ? path.dirname(process.env.BB_THREAD_STORAGE) : path.join(home, ".bb", "thread-storage");
+    for (const t of byId.values()) if (name(t)) next.set(path.join(storage, t.id), name(t));
+    titles = next;
+    titlesAt = Date.now();
+  }
+  /** Titles at most two minutes old; a refresh never blocks a view for long. */
+  async function freshTitles() {
+    if (Date.now() - titlesAt > 120_000 && !titlesJob)
+      titlesJob = loadTitles()
+        .catch((e) => console.warn("disk-usage: thread titles unavailable", e))
+        .finally(() => (titlesJob = null));
+    if (titlesJob && titlesAt === 0) await Promise.race([titlesJob, new Promise((r) => setTimeout(r, 3000))]);
+    return titles;
+  }
+
   const state: State = {
     phase: "starting",
     root: null,
@@ -491,7 +538,7 @@ export default function diskUsage(bb: BbPluginApi) {
       publish();
       return { ok: true };
     },
-    view: ({ path: p, depth }) => call<ViewNode>({ cmd: "view", path: p, depth, min_frac: 0.004 }),
+    view: async ({ path: p, depth }) => annotate(await call<ViewNode>({ cmd: "view", path: p, depth, min_frac: 0.004 }), await freshTitles()),
     suggestions: () => suggestions(),
     async add({ path: p, reason }) {
       const size = await addToSet(p, reason?.trim() || "Added by you", "");
@@ -551,7 +598,7 @@ export default function diskUsage(bb: BbPluginApi) {
         return `Scan of ${state.scanning} still running: ${state.progress ? `${state.progress.files} files, ${fmtBytes(state.progress.bytes)} so far` : "starting"}. Try again shortly.`;
       needScan();
       const target = p ?? state.root!;
-      const v = await call<ViewNode>({ cmd: "view", path: target, depth: depth ?? 2, min_frac: 0.01 });
+      const v = annotate(await call<ViewNode>({ cmd: "view", path: target, depth: depth ?? 2, min_frac: 0.01 }), await freshTitles());
       let text = `Scan of ${state.root} from ${new Date(v.scannedAt ?? 0).toISOString()}:\n${outline(v)}`;
       if (largestFiles) {
         const top = await call<{ files: { path: string; size: number }[] }>({ cmd: "top", path: target, limit: largestFiles });
