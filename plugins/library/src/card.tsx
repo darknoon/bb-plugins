@@ -596,7 +596,7 @@ export const LibraryGridCard = memo(function LibraryGridCard({
           onClick={onOpen}
           className="absolute inset-0 z-[1] cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         />
-        <div className="absolute right-1.5 top-1.5 z-[2] rounded-md bg-background opacity-0 shadow-xs transition-opacity group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
+        <div className="absolute right-2 top-2 z-[2] rounded-md bg-background opacity-0 shadow-xs transition-opacity group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
           {menu}
         </div>
       </div>
@@ -605,7 +605,7 @@ export const LibraryGridCard = memo(function LibraryGridCard({
         tabIndex={-1}
         title={tooltip}
         onClick={onOpen}
-        className="mt-1.5 block w-full min-w-0 cursor-pointer truncate text-left text-sm font-medium text-foreground"
+        className="mt-2 block w-full min-w-0 cursor-pointer truncate text-left text-sm leading-5 font-medium text-foreground"
       >
         {name}
         {ext === "" ? null : <span className="text-muted-foreground">{ext}</span>}

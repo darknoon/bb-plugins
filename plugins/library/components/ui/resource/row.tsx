@@ -205,8 +205,11 @@ export function ResourceRow({
   className,
   openLabel,
   onOpen,
+  leadingSize = "sm",
 }: {
   leading?: ReactNode;
+  /** "lg" gives the leading visual a 32px slot (Library's circular lockups). */
+  leadingSize?: "sm" | "lg";
   title: ReactNode;
   titleMeta?: ReactNode;
   titleAside?: ReactNode;
@@ -235,7 +238,7 @@ export function ResourceRow({
       )}
     >
       <span className="flex min-w-0 items-baseline gap-2">
-        <span className="min-w-0 truncate text-sm font-medium text-foreground">
+        <span className="min-w-0 truncate text-sm leading-5 font-medium text-foreground">
           {title}
         </span>
         {titleMeta ? (
@@ -253,7 +256,9 @@ export function ResourceRow({
       className={cn(
         "group grid min-w-0 cursor-pointer items-center gap-3 bg-transparent py-3 text-left focus-visible:outline-none",
         hasLeading
-          ? "grid-cols-[1.5rem_minmax(0,1fr)_auto]"
+          ? leadingSize === "lg"
+            ? "grid-cols-[2rem_minmax(0,1fr)_auto]"
+            : "grid-cols-[1.5rem_minmax(0,1fr)_auto]"
           : "grid-cols-[minmax(0,1fr)_auto]",
         muted && "opacity-60",
         className,
@@ -264,7 +269,12 @@ export function ResourceRow({
       }}
     >
       {hasLeading ? (
-        <span className="flex size-6 shrink-0 items-center justify-center">
+        <span
+          className={cn(
+            "flex shrink-0 items-center justify-center",
+            leadingSize === "lg" ? "size-8" : "size-6",
+          )}
+        >
           {leading}
         </span>
       ) : null}
@@ -278,7 +288,7 @@ export function ResourceRow({
           openButton
         )}
         {description ? (
-          <span className="mt-0.5 block truncate text-xs leading-snug text-muted-foreground">
+          <span className="mt-1 block truncate text-xs leading-4 text-muted-foreground">
             {description}
           </span>
         ) : null}
