@@ -332,6 +332,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.du-tabs button:first-child {
+  padding-left: 0;
+}
 .du-tabs button[aria-selected="true"] {
   border-bottom-color: var(--foreground);
   font-weight: 600;
@@ -357,16 +360,20 @@
 }
 .du-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 36px;
+  grid-template-columns: minmax(0, 1fr) 28px auto 18px;
   align-items: center;
-  gap: 10px;
-  padding: 0 4px 0 8px;
-  border-radius: 8px;
+  gap: 8px;
+  padding: 0;
   min-height: 42px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
 }
 .du-row.hot {
+  /* Highlight past the text edges so text stays aligned with the tab rule. */
   background: var(--accent);
+  box-shadow: -8px 0 0 var(--accent), 8px 0 0 var(--accent);
+}
+.du-skip {
+  grid-column: 2 / -1;
 }
 .du-row.inset .du-name {
   text-decoration: line-through;
@@ -385,27 +392,23 @@
 .du-name:not(:disabled) {
   cursor: pointer;
 }
-.du-namecell {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  align-self: stretch;
-}
-.du-namecell .du-name {
-  min-width: 0;
-}
 .du-nametext {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
 }
-.du-chev {
-  flex: none;
+.du .du-chev {
+  justify-self: end;
+  align-self: stretch;
+  width: 18px;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--muted-foreground);
-  font-size: 18px;
+  font-size: 20px;
   line-height: 1;
+  cursor: pointer;
 }
 .du-k-rest .du-name,
 .du-k-small .du-name,
@@ -434,19 +437,34 @@
   height: 100%;
   background: var(--muted-foreground);
 }
-.du-mark {
-  width: 30px;
-  height: 30px;
-  padding: 0 !important;
-  border-radius: 50% !important;
-  font-size: 17px !important;
-  line-height: 1;
-  color: var(--muted-foreground) !important;
+.du .du-mark {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  cursor: pointer;
 }
-.du-mark.on {
-  background: var(--destructive) !important;
-  border-color: transparent !important;
-  color: white !important;
+.du .du-mark:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.du .du-mark.on {
+  color: var(--destructive);
+}
+/* With a mouse, the delete-set toggle appears on the hovered row only. */
+@media (hover: hover) {
+  .du .du-mark:not(.on) {
+    opacity: 0;
+  }
+  .du .du-row.hot .du-mark,
+  .du .du-mark:focus-visible {
+    opacity: 1;
+  }
 }
 .du-skip {
   grid-column: 2 / -1;
@@ -834,20 +852,3 @@
   color: var(--muted-foreground);
 }
 
-.du .du-thread {
-  flex: none;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-foreground);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-}
-.du .du-thread:hover {
-  background: var(--muted);
-  color: var(--foreground);
-}

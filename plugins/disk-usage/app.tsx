@@ -422,7 +422,6 @@ function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
   rpc: Client;
   inSet: Suggestion | undefined;
 }) {
-  const nav = useBbNavigate();
   const real = n.kind === "dir" || n.kind === "file";
   const canDive = n.kind === "dir" && n.hasChildren;
   return (
@@ -431,17 +430,9 @@ function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
       onPointerEnter={(e) => e.pointerType === "mouse" && setHot(n.path)}
       onPointerLeave={(e) => e.pointerType === "mouse" && setHot(null)}
     >
-      <span className="du-namecell">
-        <button className="link du-name" disabled={!canDive} onClick={() => open(n)} title={real ? n.path : n.name}>
-          <span className="du-nametext">{nm(n)}</span>
-          {canDive && <span className="du-chev">›</span>}
-        </button>
-        {n.threadId && (
-          <button className="du-thread" aria-label={`Open thread ${nm(n)}`} title="Open the thread that owns this folder" onClick={() => nav.toThread(n.threadId!, { split: true })}>
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 3.5h10v7H7l-3 2.5v-2.5H3z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
-          </button>
-        )}
-      </span>
+      <button className="link du-name" disabled={!canDive} onClick={() => open(n)} title={real ? n.path : n.name}>
+        <span className="du-nametext">{nm(n)}</span>
+      </button>
       {n.kind === "skipped" || n.kind === "error" ? (
         <span className="du-skip">
           <span className="du-reason">{n.reason}</span>
@@ -457,12 +448,6 @@ function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
         </span>
       ) : (
         <>
-          <span className="du-size">
-            {fmt(n.size)}
-            <span className="du-meter">
-              <i style={{ width: `${Math.max(2, (n.size / Math.max(max, 1)) * 100)}%` }} />
-            </span>
-          </span>
           {real ? (
             <button
               className={`du-mark${inSet ? " on" : ""}`}
@@ -472,7 +457,22 @@ function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
               disabled={inSet?.status === "removing" || inSet?.status === "queued"}
               onClick={() => act(() => (inSet ? rpc.call("dismiss", { id: inSet.id }) : rpc.call("add", { path: n.path })))}
             >
-              {inSet ? "✓" : "+"}
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+                <path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 8.5h6.6l.7-8.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          ) : (
+            <span />
+          )}
+          <span className="du-size">
+            {fmt(n.size)}
+            <span className="du-meter">
+              <i style={{ width: `${Math.max(2, (n.size / Math.max(max, 1)) * 100)}%` }} />
+            </span>
+          </span>
+          {canDive ? (
+            <button className="du-chev" aria-label={`Open ${nm(n)}`} onClick={() => open(n)}>
+              ›
             </button>
           ) : (
             <span />
@@ -812,6 +812,11 @@ function DiskUsage() {
                 </span>
               ))}
             </nav>
+            {view.threadId && (
+              <button className="du-ask" onClick={() => pageNav.toThread(view.threadId!, { split: true })} title="Open the bb thread that owns this folder">
+                Open thread
+              </button>
+            )}
             <button className="du-ask" onClick={() => discuss(hot ? (view.children?.find((c) => c.path === hot) ?? view) : view)} title={chatThread ? "Add this folder (with its sizes) to the message box of the chat beside this panel" : "Start a new chat with this folder attached"}>
               {chatThread ? (
                 <>
