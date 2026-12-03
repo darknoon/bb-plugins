@@ -244,6 +244,7 @@ function LibraryRow({ item, now, onOpen }: { item: LibraryItemWire; now: number;
     <ResourceRow
       leading={<RowThumb item={item} />}
       leadingSize="lg"
+      className="px-4"
       title={item.title}
       description={itemMeta(item, now)}
       openLabel={`Open ${item.title}`}
@@ -326,6 +327,7 @@ function LibraryFilterMenu({
           text={filtered ? activeTab?.label : undefined}
           active={filtered}
           open={open}
+          className={filtered || open ? undefined : "border-border"}
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" mobileTitle="Filter" className="min-w-52">
@@ -456,7 +458,8 @@ function LibraryPage({ subPath }: PluginNavPanelProps) {
     ) : (
       <>
         {view === "list" ? (
-          <ResourceListPanel>
+          // Full-bleed dividers: the panel drops its side padding and each row carries it.
+          <ResourceListPanel className="px-0">
             {items.map((item) => (
               <LibraryRow key={item.id} item={item} now={now} onOpen={open} />
             ))}
@@ -494,27 +497,30 @@ function LibraryPage({ subPath }: PluginNavPanelProps) {
       }}
     >
       <div className="mx-auto box-border flex w-full max-w-3xl flex-col gap-4 px-4 pb-8 pt-6 md:px-6">
-        <ResourceToolbar
-          searchValue={text}
-          searchPlaceholder="Search the library"
-          searchLabel="Search titles, paths and threads"
-          onSearchChange={setText}
-          controls={
-            <LibraryFilterMenu
-              tab={tab}
-              counts={data?.counts}
-              onTabChange={setTab}
-              sort={sort}
-              direction={direction}
-              onSortChange={handleSortChange}
-              view={view}
-              onViewChange={setView}
-              status={status}
-              rescanning={rescan.isPending || status?.phase === "scanning"}
-              onRescan={() => void rescan.mutate(null).catch(() => undefined)}
-            />
-          }
-        />
+        {/* Search gets a wash and the same stroke as the list panel, so the two read as one set of lines. */}
+        <div className="[&_input]:border-border [&_input]:bg-surface-recessed/60">
+          <ResourceToolbar
+            searchValue={text}
+            searchPlaceholder="Search the library"
+            searchLabel="Search titles, paths and threads"
+            onSearchChange={setText}
+            controls={
+              <LibraryFilterMenu
+                tab={tab}
+                counts={data?.counts}
+                onTabChange={setTab}
+                sort={sort}
+                direction={direction}
+                onSortChange={handleSortChange}
+                view={view}
+                onViewChange={setView}
+                status={status}
+                rescanning={rescan.isPending || status?.phase === "scanning"}
+                onRescan={() => void rescan.mutate(null).catch(() => undefined)}
+              />
+            }
+          />
+        </div>
         <div>{body}</div>
       </div>
     </ScrollArea>
