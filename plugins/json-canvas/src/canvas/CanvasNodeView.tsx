@@ -9,6 +9,7 @@ import type { CanvasDocument } from "./CanvasDocument"
 import type { AbstractionLevel } from "./abstraction"
 import { resolveColor } from "./colors"
 import { useAsset } from "../assets"
+import { CardLinkBase, cardMarkdownComponents } from "./card-links"
 import type { NodeTextBuffer } from "./NodeTextBuffer"
 
 export type ResizeHandle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw"
@@ -491,7 +492,7 @@ const TextContent = memo(function TextContent({
     // Read-only rendering: plain react-markdown, cheaper than an editor per node.
     return (
       <div className="jc-prose h-full overflow-hidden p-3 text-sm">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={safeUrl}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={safeUrl} components={cardMarkdownComponents}>
           {text}
         </ReactMarkdown>
       </div>
@@ -602,7 +603,9 @@ const ResolvedFilePreview = memo(function ResolvedFilePreview({
 
   if (isMd) {
     return (
-      <EmbeddedMarkdown file={file} url={url} variant={variant} />
+      <CardLinkBase file={file}>
+        <EmbeddedMarkdown file={file} url={url} variant={variant} />
+      </CardLinkBase>
     )
   }
 
@@ -905,7 +908,7 @@ const EmbeddedMarkdown = memo(function EmbeddedMarkdown({
       <div
         className={`jc-prose flex-1 overflow-hidden text-sm ${isThumbnail ? "p-10" : "overflow-auto p-3"}`}
       >
-        <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={safeUrl}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={safeUrl} components={cardMarkdownComponents}>
           {content}
         </ReactMarkdown>
       </div>

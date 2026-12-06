@@ -12,6 +12,7 @@ import { ACCENT_COLORS } from "./canvas/colors"
 import { clipCenter, clipSelection, cloneClip, readClip, writeClip, type CanvasClip } from "./canvas/clipboard"
 import { computeBounds, newId, nodesInGroup, type CanvasNode } from "./canvas/types"
 import { useCanvasViewport, type CanvasRect, type ViewportState } from "./canvas/useCanvasViewport"
+import { CardLinkProvider, isWebUrl } from "./canvas/card-links"
 import { AttachMenu, ICON_BUTTON, StickyNoteIcon, ZoomControls, normalizeUrl } from "./CanvasChrome"
 
 /** The slice of doc-session's DocSession this editor needs. */
@@ -86,6 +87,8 @@ function isTypingTarget(t: EventTarget | null): boolean {
 export interface CanvasEditorProps {
   session: CanvasSession
   onOpenFile?: (file: string) => void
+  /** Open a web link (http/https/mailto), e.g. in a bb browser tab. Defaults to window.open. */
+  onOpenUrl?: (url: string) => void
   /**
    * Store a picked/dropped/pasted file next to the canvas; resolves to the file-node path.
    * Without it, Attach only offers links.
@@ -95,7 +98,7 @@ export interface CanvasEditorProps {
   onExternalApplied?: () => void
 }
 
-export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalApplied }: CanvasEditorProps) {
+export function CanvasEditor({ session, onOpenFile, onOpenUrl, onAttachFile, onExternalApplied }: CanvasEditorProps) {
   const sessionRef = useRef(session)
   sessionRef.current = session
   const [canvasDoc] = useState(() => new CanvasDocument({ setText: t => sessionRef.current.setText(t) }))
@@ -511,9 +514,11 @@ export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalAppl
   }, [])
 
   const onOpenLink = useCallback((url: string) => {
-    if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener,noreferrer")
-    else onOpenFile?.(url)
-  }, [onOpenFile])
+    if (isWebUrl(url)) {
+      if (onOpenUrl) onOpenUrl(url)
+      else window.open(url, "_blank", "noopener,noreferrer")
+    } else onOpenFile?.(url)
+  }, [onOpenFile, onOpenUrl])
 
   // Touch tap on background → deselect.
   const touchTapRef = useRef<{ x: number; y: number } | null>(null)
@@ -653,6 +658,7 @@ export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalAppl
             ))}
           </svg>
 
+          <CardLinkProvider value={onOpenLink}>
           {sortedNodes.map(node => {
             const displayNode = nodeMap.get(node.id) ?? node
             const visible = nodeInViewport(displayNode, visibleRect)
@@ -679,6 +685,7 @@ export function CanvasEditor({ session, onOpenFile, onAttachFile, onExternalAppl
               />
             )
           })}
+          </CardLinkProvider>
 
           {abstractionLevel === "full" &&
             canvas.edges.map(edge => (

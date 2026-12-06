@@ -93,6 +93,7 @@ function CanvasFileOpener({ path, source }: PluginFileOpenerProps) {
       <CanvasEditor
         session={session}
         onOpenFile={file => void onOpenFile(file)}
+        onOpenUrl={url => void navigate.openUrl(url)}
         onAttachFile={onAttachFile}
         onExternalApplied={() => setResolverEpoch(v => v + 1)}
       />

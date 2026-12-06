@@ -441,6 +441,28 @@ describe("CanvasEditor", () => {
     expect(parseCanvas(disk.content).nodes.at(-1)).toMatchObject({ type: "text", text: "A pasted note" })
   })
 
+  it("links in an unselected text card open on one click: web links via onOpenUrl, relative paths via onOpenFile", () => {
+    const canvas = JSON.stringify({
+      nodes: [
+        { id: "t", type: "text", x: 0, y: 0, width: 300, height: 120, text: "See [GitHub](https://github.com/x) and [docs](./docs/VISION.md)" },
+      ],
+      edges: [],
+    })
+    const urls: string[] = []
+    const files: string[] = []
+    const { container } = setup(canvas, { onOpenUrl: url => urls.push(url), onOpenFile: file => files.push(file) })
+    const links = [...container.querySelectorAll<HTMLAnchorElement>(".jc-card-link")]
+    expect(links.map(link => link.textContent)).toEqual(["GitHub", "docs"])
+    act(() => {
+      fireEvent.click(links[0]!)
+      fireEvent.click(links[1]!)
+    })
+    expect(urls).toEqual(["https://github.com/x"])
+    expect(files).toEqual(["docs/VISION.md"])
+    // The click went to the link, not the card: nothing got selected.
+    expect(container.querySelector(".jc-selected")).toBeNull()
+  })
+
   it("attach without an upload handler offers links only", () => {
     const { container } = setup()
     act(() => {
