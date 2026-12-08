@@ -34,7 +34,7 @@ it('run items align with tasks and View opens their platform page; completion ha
 });
 it('Spend keeps the total in its tab, shows the sourced breakdown and links Run Two without task rings',()=>{
  const current={...board,snapshots:[board.snapshots[4]]};render(<StatusView board={current} storageKey="spend-test" onAction={()=>{}} onThread={()=>{}}/>);
- const tab=screen.getByRole('tab',{name:/Spend:/});expect(tab.textContent).toBe('Spend$679.93');expect(tab.querySelector('.sc-status.done')).not.toBeNull();fireEvent.click(tab);
+ const tab=screen.getByRole('tab',{name:/Spend:/});expect(tab.textContent).toBe('Spend$679.93');expect(tab.querySelector('.sc-status')).toBeNull();fireEvent.click(tab);
  expect(screen.getByText('Tinker')).toBeTruthy();expect(screen.getByText('$428.09')).toBeTruthy();expect(screen.getByText('$251.83')).toBeTruthy();expect(screen.getByText('final')).toBeTruthy();expect(screen.getByRole('link',{name:'View'}).getAttribute('href')).toContain('/training/rl_b0c32366');expect(screen.getByRole('tabpanel').querySelector('.sc-task-dot')).toBeNull();
 });
 
@@ -83,17 +83,17 @@ it('renders every item in a lane so overflow stays reachable',()=>{
  fireEvent.click(screen.getByRole('tab',{name:/Platform:/}));expect(screen.getByRole('tabpanel').querySelectorAll('.sc-row')).toHaveLength(7);expect(screen.getByText('Work 7')).toBeTruthy();
 });
 
-it.each(['blocked','ci','deployment'] as const)('surfaces %s failure in collapsed lane and only on the affected row',failure=>{
+it.each(['blocked','ci','deployment'] as const)('shows %s failure only on the affected row, never on the lane header',failure=>{
  const source=board.snapshots[4],pr=source.items.find(i=>i.kind==='pr')!;
  const item={...pr,lane:'trainer',activity:'',state:failure==='blocked'?'blocked' as const:'review' as const,ci:failure==='ci'?'failed' as const:undefined,deployment:failure==='deployment'?'failed' as const:undefined};
  const run={...item,id:'healthy-run',kind:'run' as const,title:'Healthy run',state:'active' as const,ci:undefined,deployment:undefined,prState:undefined};
  const snapshot={...source,lanes:[{id:'trainer',name:'Trainer'}],items:[item,run],decisions:[]};
  const {container,rerender}=render(<StatusView board={{revision:1,snapshots:[snapshot]}} storageKey="failure-test" onAction={()=>{}} onThread={()=>{}}/>);
- expect(screen.getByRole('tab',{name:/Trainer: blocked/}).textContent).toContain('Blocked');
+ const tab=screen.getByRole('tab',{name:/^Trainer:/});expect(tab.textContent).not.toMatch(/Blocked|!/);expect(tab.querySelector('.sc-status')).toBeNull();
  expect(container.querySelectorAll('.sc-task-dot.blocked')).toHaveLength(1);expect(screen.getByRole('img',{name:'Work in progress'})).toBeTruthy();
  if(failure!=='blocked')expect(screen.getByText(failure==='ci'?'Blocked · CI failed':'Blocked · Deploy failed')).toBeTruthy();
  // Pending choices cannot mask a blocker.
  rerender(<StatusView board={{revision:2,snapshots:[{...snapshot,decisions:[{...source.decisions[0],lane:'trainer'}]}]}} storageKey="failure-test" onAction={()=>{}} onThread={()=>{}}/>);
- expect(screen.getByRole('tab',{name:/Trainer: blocked/})).toBeTruthy();
- fireEvent.click(screen.getByRole('button',{name:'Collapse status card'}));expect(screen.queryByRole('tabpanel')).toBeNull();expect(screen.getByText('Blocked')).toBeTruthy();
+ expect(screen.getByRole('tab',{name:/^Trainer:/}).textContent).not.toContain('Blocked');
+ fireEvent.click(screen.getByRole('button',{name:'Collapse status card'}));expect(screen.queryByRole('tabpanel')).toBeNull();expect(screen.queryByText('Blocked')).toBeNull();expect(container.querySelector('.sc-lanes .sc-status')).toBeNull();
 });
