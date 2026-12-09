@@ -1,0 +1,37 @@
+{
+  "name": "bb-plugin-sprites",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Run bb threads on Fly.io Sprites that sleep when idle and wake in under a second",
+  "engines": {
+    "bb": ">=0.51.0",
+    "bbPluginSdk": ">=0.6.200"
+  },
+  "bb": {
+    "name": "Sprites",
+    "description": "Run bb threads on Fly.io Sprites: persistent Linux VMs that sleep when idle and wake in under a second.",
+    "branding": {
+      "icon": "Cloud"
+    },
+    "server": "./server.ts",
+    "skills": [
+      "skills"
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "build": "npm run check && bb plugin build"
+  },
+  "dependencies": {
+    "ws": "^8.18.3",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.7.0",
+    "vitest": "^5.0.3"
+  }
+}
