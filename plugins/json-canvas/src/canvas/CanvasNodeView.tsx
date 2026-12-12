@@ -51,8 +51,9 @@ interface Props {
   onOpenLink?: (url: string) => void
   onClick: (id: string, e: React.MouseEvent) => void
   onDragStart: (id: string, shiftKey: boolean) => void
-  onDrag: (dx: number, dy: number) => void
-  onDragEnd: (dx: number, dy: number) => void
+  /** `duplicate`: Option/Alt is held — drop a copy and leave the original in place. */
+  onDrag: (dx: number, dy: number, duplicate?: boolean) => void
+  onDragEnd: (dx: number, dy: number, duplicate?: boolean) => void
   onResizeStart: (id: string, handle: ResizeHandle) => void
   onResize: (id: string, handle: ResizeHandle, dx: number, dy: number) => void
   onResizeEnd: (id: string, handle: ResizeHandle, dx: number, dy: number) => void
@@ -167,7 +168,7 @@ export const CanvasNodeView = memo(function CanvasNodeView({
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
         didDragRef.current = true
       }
-      onDrag(Math.round(dx), Math.round(dy))
+      onDrag(Math.round(dx), Math.round(dy), e.altKey)
     },
     [zoom, onDrag],
   )
@@ -192,7 +193,7 @@ export const CanvasNodeView = memo(function CanvasNodeView({
       const dx = Math.round((e.clientX - dragRef.current.startX) / zoom)
       const dy = Math.round((e.clientY - dragRef.current.startY) / zoom)
       dragRef.current = null
-      onDragEnd(dx, dy)
+      onDragEnd(dx, dy, e.altKey)
     },
     [zoom, onDragEnd, node.id, onDragStart, touchDragActiveRef],
   )

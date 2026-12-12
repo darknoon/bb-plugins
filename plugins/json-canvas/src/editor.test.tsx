@@ -196,6 +196,60 @@ describe("CanvasEditor", () => {
     expect(after.filter((l, i) => l !== before[i])).toEqual(['      "x": 520,', '      "y": 160,'])
   })
 
+  it("Option-drag leaves text and image cards in place and drops copies at the pointer", async () => {
+    const canvas = JSON.stringify({
+      nodes: [
+        { id: "txt", type: "text", x: 0, y: 0, width: 200, height: 100, text: "Hello" },
+        { id: "img", type: "file", x: 400, y: 0, width: 200, height: 200, file: "photo.png" },
+      ],
+      edges: [{ id: "e1", fromNode: "txt", toNode: "img" }],
+    })
+    const { disk, node, container } = setup(canvas)
+    const altPointer = (el: Element, type: string, x: number, y: number, altKey: boolean) => {
+      const PE = (globalThis as any).PointerEvent
+      el.dispatchEvent(new PE(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y, pointerId: 1, altKey }))
+    }
+    // Select both (shift-click the second), then Option-drag the text card by (100, 200).
+    const txt = node("txt")
+    const img = node("img")
+    act(() => altPointer(txt, "pointerdown", 10, 10, false))
+    act(() => altPointer(txt, "pointerup", 10, 10, false))
+    act(() => {
+      img.dispatchEvent(new (globalThis as any).PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 500, clientY: 10, pointerId: 1, shiftKey: true }))
+    })
+    act(() => altPointer(img, "pointerup", 500, 10, false))
+    act(() => altPointer(txt, "pointerdown", 10, 10, true))
+    act(() => altPointer(txt, "pointermove", 110, 210, true))
+    // Mid-drag the originals stay drawn in place under the moving copies.
+    expect(container.querySelectorAll("[data-drag-ghost] .canvas-node")).toHaveLength(2)
+    act(() => altPointer(txt, "pointerup", 110, 210, true))
+    expect(container.querySelector("[data-drag-ghost]")).toBeNull()
+    await act(() => sleep(700))
+    const saved = parseCanvas(disk.content)
+    expect(saved.nodes).toHaveLength(4)
+    expect(saved.nodes.find(n => n.id === "txt")).toMatchObject({ x: 0, y: 0 })
+    expect(saved.nodes.find(n => n.id === "img")).toMatchObject({ x: 400, y: 0 })
+    const copies = saved.nodes.filter(n => n.id !== "txt" && n.id !== "img")
+    expect(copies).toEqual([
+      expect.objectContaining({ type: "text", text: "Hello", x: 100, y: 200 }),
+      expect.objectContaining({ type: "file", file: "photo.png", x: 500, y: 200 }),
+    ])
+    // The edge between them is copied too, joining the copies.
+    expect(saved.edges).toHaveLength(2)
+    expect(saved.edges[1]).toMatchObject({ fromNode: copies[0]!.id, toNode: copies[1]!.id })
+    // The copies are now the selection.
+    expect([...container.querySelectorAll(".jc-selected")].map(el => el.closest(".canvas-node")?.getAttribute("data-node-id")).sort()).toEqual(
+      copies.map(n => n.id).sort(),
+    )
+  })
+
+  it("a plain drag still moves the card (no copy)", async () => {
+    const { disk, node } = setup()
+    drag(node("tabs"), 40, 60)
+    await act(() => sleep(700))
+    expect(parseCanvas(disk.content).nodes).toHaveLength(parseCanvas(FIXTURE).nodes.length)
+  })
+
   it("undo restores the previous layout and saves it", async () => {
     const { disk, node, container } = setup()
     drag(node("tabs"), 100, 0)

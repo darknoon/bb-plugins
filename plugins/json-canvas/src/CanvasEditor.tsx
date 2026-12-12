@@ -30,6 +30,8 @@ const SNAP = 20
 const MIN_SIZE = 40
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
 
+const noop = () => {}
+
 function snapVal(v: number): number {
   return Math.round(v / SNAP) * SNAP
 }
@@ -149,7 +151,7 @@ export function CanvasEditor({ session, onOpenFile, onOpenUrl, onAttachFile, onE
   const initializedRef = useRef(false)
 
   const [rawSelectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [dragDelta, setDragDelta] = useState<{ dx: number; dy: number } | null>(null)
+  const [dragDelta, setDragDelta] = useState<{ dx: number; dy: number; duplicate: boolean } | null>(null)
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
   const marqueeRef = useRef<{ startCanvasX: number; startCanvasY: number; containerRect: DOMRect } | null>(null)
   const [resizeState, setResizeState] = useState<{ nodeId: string; handle: ResizeHandle; dx: number; dy: number } | null>(
@@ -468,13 +470,27 @@ export function CanvasEditor({ session, onOpenFile, onOpenUrl, onAttachFile, onE
     setEditingNodeId(prev => (prev === id ? prev : null))
   }, [])
 
-  const onNodeDrag = useCallback((dx: number, dy: number) => setDragDelta({ dx, dy }), [])
+  const onNodeDrag = useCallback(
+    (dx: number, dy: number, duplicate = false) => setDragDelta({ dx, dy, duplicate }),
+    [],
+  )
 
   const onNodeDragEnd = useCallback(
-    (dx: number, dy: number) => {
+    (dx: number, dy: number, duplicate = false) => {
       setDragDelta(null)
       if (dx === 0 && dy === 0) return
       const ids = dragSetRef.current
+      if (duplicate) {
+        // Option-drag: the originals stay put; copies (with the edges between them) land at the drop.
+        const originals = clipSelection(canvasDoc.canvas, ids)
+        const copies = cloneClip(originals, 0, 0)
+        const placed = copies.nodes.map(n => ({ ...n, x: snapVal(n.x + dx), y: snapVal(n.y + dy) }))
+        canvasDoc.applyEdit(data => ({ ...data, nodes: [...data.nodes, ...placed], edges: [...data.edges, ...copies.edges] }))
+        // The copies take over the selection (cloneClip keeps node order, so index i ↔ original i).
+        const selected = selectedIdsRef.current
+        setSelectedIds(new Set(placed.filter((_, i) => selected.has(originals.nodes[i]!.id)).map(n => n.id)))
+        return
+      }
       canvasDoc.applyEdit(data => ({
         ...data,
         nodes: data.nodes.map(n => (ids.has(n.id) ? { ...n, x: snapVal(n.x + dx), y: snapVal(n.y + dy) } : n)),
@@ -657,6 +673,34 @@ export function CanvasEditor({ session, onOpenFile, onOpenUrl, onAttachFile, onE
               <CanvasEdgeView key={edge.id} edge={edge} from={nodeMap.get(edge.fromNode)} to={nodeMap.get(edge.toNode)} />
             ))}
           </svg>
+
+          {/* Option-drag: the originals stay drawn where they were while their copies follow the pointer. */}
+          {dragDelta?.duplicate && (
+            <div className="pointer-events-none" data-drag-ghost>
+              {sortedNodes
+                .filter(node => dragSet.has(node.id))
+                .map(node => (
+                  <CanvasNodeView
+                    key={node.id}
+                    node={node}
+                    zoom={zoom}
+                    abstractionLevel={abstractionLevel}
+                    editing={false}
+                    selected={false}
+                    touchDragActiveRef={touchDragActiveRef}
+                    onStartEditing={noop}
+                    onClick={noop}
+                    onDragStart={noop}
+                    onDrag={noop}
+                    onDragEnd={noop}
+                    onResizeStart={noop}
+                    onResize={noop}
+                    onResizeEnd={noop}
+                    canvasDoc={canvasDoc}
+                  />
+                ))}
+            </div>
+          )}
 
           <CardLinkProvider value={onOpenLink}>
           {sortedNodes.map(node => {
