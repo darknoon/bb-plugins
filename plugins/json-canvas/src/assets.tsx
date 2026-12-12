@@ -1,5 +1,5 @@
 /**
- * Resolves file-node paths to bb preview URLs.
+ * Resolves file-node paths to bb preview URLs, and keeps loaded images in memory.
  *
  * Obsidian stores file-node paths relative to the vault root; other tools (and Dave's fixtures)
  * write them relative to the canvas. The server gives us one preview root that contains both
@@ -7,9 +7,19 @@
  *   1. relative to the canvas's folder
  *   2. relative to the enclosing Obsidian vault, if any
  *   3. relative to the preview root (workspace / thread-storage root)
- * The first that answers a HEAD request wins; results are cached per path.
+ * The first that answers a HEAD request wins.
+ *
+ * One resolver lives as long as the open canvas, so network stays proportional to what changed:
+ * - A found path is probed once. External edits (an agent adding cards) don't re-probe it;
+ *   only paths that weren't found are retried, on every external edit and on a short backoff,
+ *   so a card whose image lands after the canvas edit still shows up within seconds.
+ * - Images are fetched once into object URLs keyed by path. Previews are served without
+ *   validators (no ETag/Last-Modified), so with `no-cache` every <img> remount — a card
+ *   scrolling back into view, zooming back in — used to be a full GET. Now it's no request.
+ * - Preview URLs expire (~10 min). A renewed root only changes URLs: images keep their object
+ *   URLs, and a HEAD per loaded image compares sizes so an image rewritten in place reloads.
  */
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 
 export interface AssetRoot {
   /** Preview base URL for the root folder (no trailing slash). */
@@ -27,6 +37,8 @@ export interface ResolvedAsset {
   url: string
   /** Path relative to the asset root. */
   relPath: string
+  /** No candidate answered; `url` is the canvas-relative guess. */
+  missing?: boolean
 }
 
 export function joinPosix(...parts: string[]): string | null {
@@ -55,38 +67,229 @@ export function assetUrl(root: AssetRoot, rel: string): string {
   return `${root.baseUrl}/${encodePath(rel)}`
 }
 
+/** Retry delays for a path that wasn't found (its file may still be being written). */
+const MISSING_RETRY_MS = [2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 60_000, 60_000, 60_000]
+
+interface Entry {
+  /** relPath when found; null while probing; "" never used. */
+  promise: Promise<{ relPath: string; missing: boolean } | null>
+  settled?: { relPath: string; missing: boolean } | null
+  retry?: ReturnType<typeof setTimeout>
+  tries: number
+}
+
+interface ImageEntry {
+  promise: Promise<string | null>
+  objectUrl?: string
+  size?: string | null
+}
+
+function sameRootFolder(a: AssetRoot, b: AssetRoot): boolean {
+  return a.rootPath === b.rootPath && a.hostId === b.hostId && a.searchDirs.join("\n") === b.searchDirs.join("\n")
+}
+
 export class AssetResolver {
-  private cache = new Map<string, Promise<ResolvedAsset | null>>()
-  constructor(readonly root: AssetRoot | null) {}
+  private entries = new Map<string, Entry>()
+  private images = new Map<string, ImageEntry>()
+  private listeners = new Set<() => void>()
+  private disposed = false
+  /** Bumped whenever a lookup or image may have changed; components re-read on change. */
+  version = 0
+
+  constructor(public root: AssetRoot | null) {}
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  readonly getVersion = (): number => this.version
+
+  private notify(): void {
+    this.version++
+    for (const listener of this.listeners) listener()
+  }
+
+  /** A renewed preview root: same folder means only URLs change; anything else starts over. */
+  setRoot(root: AssetRoot | null): void {
+    const previous = this.root
+    if (previous?.baseUrl === root?.baseUrl) return
+    this.root = root
+    if (!previous || !root || !sameRootFolder(previous, root)) {
+      this.reset()
+    } else {
+      void this.revalidateImages()
+    }
+    this.notify()
+  }
 
   resolve(file: string): Promise<ResolvedAsset | null> {
     const root = this.root
     if (!root || !file) return Promise.resolve(null)
-    let p = this.cache.get(file)
-    if (!p) {
-      p = (async () => {
-        const candidates = candidatePaths(file, root.searchDirs)
-        for (const rel of candidates) {
-          const url = assetUrl(root, rel)
-          try {
-            const r = await fetch(url, { method: "HEAD" })
-            if (r.ok) return { url, relPath: rel }
-          } catch {
-            /* try next */
-          }
-        }
-        // Nothing answered (or HEAD unsupported): fall back to the canvas-relative guess.
-        const rel = candidates[0]
-        return rel ? { url: assetUrl(root, rel), relPath: rel } : null
-      })()
-      this.cache.set(file, p)
+    let entry = this.entries.get(file)
+    if (!entry) {
+      entry = this.probe(file, root, 0)
+      this.entries.set(file, entry)
     }
-    return p
+    return entry.promise.then(found => {
+      const current = this.root
+      return found && current ? { url: assetUrl(current, found.relPath), relPath: found.relPath, missing: found.missing } : null
+    })
   }
 
-  /** Drop cached lookups (e.g. after an external change that may have added files). */
+  /** The resolved asset if already known, so a remount can render without waiting a tick. */
+  peek(file: string): ResolvedAsset | null | undefined {
+    const settled = this.entries.get(file)?.settled
+    if (settled === undefined || !this.root) return undefined
+    if (settled === null) return null
+    return { url: assetUrl(this.root, settled.relPath), relPath: settled.relPath, missing: settled.missing }
+  }
+
+  private probe(file: string, root: AssetRoot, tries: number): Entry {
+    const entry: Entry = { tries, promise: Promise.resolve(null) }
+    entry.promise = (async () => {
+      const candidates = candidatePaths(file, root.searchDirs)
+      for (const rel of candidates) {
+        try {
+          const r = await fetch(assetUrl(root, rel), { method: "HEAD" })
+          if (r.ok) return { relPath: rel, missing: false }
+        } catch {
+          /* try next */
+        }
+      }
+      // Nothing answered (or HEAD unsupported): fall back to the canvas-relative guess.
+      const rel = candidates[0]
+      return rel ? { relPath: rel, missing: true } : null
+    })()
+    void entry.promise.then(found => {
+      entry.settled = found
+      if (found?.missing && !this.disposed && this.entries.get(file) === entry && tries < MISSING_RETRY_MS.length) {
+        entry.retry = setTimeout(() => this.reprobe(file, entry), MISSING_RETRY_MS[tries])
+      }
+    })
+    return entry
+  }
+
+  private reprobe(file: string, stale: Entry): void {
+    const root = this.root
+    if (this.disposed || !root || this.entries.get(file) !== stale) return
+    const next = this.probe(file, root, stale.tries + 1)
+    this.entries.set(file, next)
+    void next.promise.then(found => {
+      if (found && !found.missing) {
+        this.images.delete(found.relPath)
+        this.notify()
+      }
+    })
+  }
+
+  /**
+   * After an external edit: retry only the paths that weren't found (an agent may have just
+   * written the file). Found paths are left alone — re-probing them all was a HEAD per image
+   * on every edit.
+   */
+  onExternalChange(): void {
+    let dropped = false
+    for (const [file, entry] of this.entries) {
+      if (entry.settled?.missing || entry.settled === null) {
+        clearTimeout(entry.retry)
+        this.entries.delete(file)
+        if (entry.settled) this.images.delete(entry.settled.relPath)
+        dropped = true
+      }
+    }
+    if (dropped) this.notify()
+  }
+
+  /** Drop every cached lookup and image. */
   clear(): void {
-    this.cache.clear()
+    this.reset()
+    this.notify()
+  }
+
+  /** An object URL for an image, fetched once per path; null if it couldn't be loaded. */
+  loadImage(asset: ResolvedAsset): Promise<string | null> {
+    let entry = this.images.get(asset.relPath)
+    if (!entry) {
+      entry = { promise: Promise.resolve(null) }
+      const created = entry
+      entry.promise = this.fetchImage(asset.url).then(result => {
+        if (!result) {
+          // Don't remember failures: the next mount (or an external edit) tries again.
+          if (this.images.get(asset.relPath) === created) this.images.delete(asset.relPath)
+          return null
+        }
+        created.objectUrl = result.objectUrl
+        created.size = result.size
+        return result.objectUrl
+      })
+      this.images.set(asset.relPath, entry)
+    }
+    return entry.promise
+  }
+
+  /** Already-loaded object URL for a path, for a synchronous first render. */
+  peekImage(relPath: string): string | undefined {
+    return this.images.get(relPath)?.objectUrl
+  }
+
+  private async fetchImage(url: string): Promise<{ objectUrl: string; size: string | null } | null> {
+    try {
+      const r = await fetch(url)
+      if (!r.ok) return null
+      const blob = await r.blob()
+      if (this.disposed) return null
+      return { objectUrl: URL.createObjectURL(blob), size: r.headers.get("content-length") ?? String(blob.size) }
+    } catch {
+      return null
+    }
+  }
+
+  /** On a renewed root: one HEAD per loaded image; reload only those whose size changed. */
+  private async revalidateImages(): Promise<void> {
+    const root = this.root
+    if (!root) return
+    let changed = false
+    await Promise.all(
+      [...this.images].map(async ([relPath, entry]) => {
+        if (!entry.objectUrl) return
+        try {
+          const r = await fetch(assetUrl(root, relPath), { method: "HEAD" })
+          const size = r.headers.get("content-length")
+          if (!r.ok || size === null || size === entry.size) return
+        } catch {
+          return
+        }
+        const fresh = await this.fetchImage(assetUrl(root, relPath))
+        if (!fresh || this.images.get(relPath) !== entry) return
+        const old = entry.objectUrl
+        entry.objectUrl = fresh.objectUrl
+        entry.size = fresh.size
+        entry.promise = Promise.resolve(fresh.objectUrl)
+        // Let <img>s switch to the new URL before the old one goes away.
+        setTimeout(() => URL.revokeObjectURL(old), 5_000)
+        changed = true
+      }),
+    )
+    if (changed) this.notify()
+  }
+
+  private reset(): void {
+    for (const entry of this.entries.values()) clearTimeout(entry.retry)
+    this.entries.clear()
+    for (const image of this.images.values()) if (image.objectUrl) URL.revokeObjectURL(image.objectUrl)
+    this.images.clear()
+  }
+
+  /** (Re)start after mount; pairs with dispose() so a StrictMode remount keeps working. */
+  activate(): void {
+    this.disposed = false
+  }
+
+  /** Release object URLs and timers when the canvas closes. */
+  dispose(): void {
+    this.disposed = true
+    this.reset()
   }
 }
 
@@ -100,23 +303,60 @@ export function useAssetResolver(): AssetResolver {
   return useContext(AssetContext)
 }
 
-/** undefined while resolving, null if unresolvable. */
+function sameAsset(a: ResolvedAsset | null | undefined, b: ResolvedAsset | null | undefined): boolean {
+  if (!a || !b) return a === b
+  return a.url === b.url && a.relPath === b.relPath && a.missing === b.missing
+}
+
+/**
+ * undefined while resolving, null if unresolvable. Keeps the last answer while a lookup is
+ * re-run (renewed root, retried path), so cards never blink back to a placeholder.
+ */
 export function useAsset(file: string | undefined): ResolvedAsset | null | undefined {
   const resolver = useContext(AssetContext)
-  const [state, setState] = useState<{ key: string; value: ResolvedAsset | null } | null>(null)
-  const key = `${resolver.root?.baseUrl ?? ""}|${file ?? ""}`
+  const version = useSyncExternalStore(resolver.subscribe, resolver.getVersion)
+  const [state, setState] = useState<{ file: string; value: ResolvedAsset | null } | null>(() =>
+    file ? (resolver.peek(file) === undefined ? null : { file, value: resolver.peek(file)! }) : null,
+  )
   useEffect(() => {
     let cancelled = false
     if (!file) {
-      setState({ key, value: null })
+      setState({ file: "", value: null })
       return
     }
     void resolver.resolve(file).then(value => {
-      if (!cancelled) setState({ key, value })
+      if (cancelled) return
+      setState(prev => (prev?.file === file && sameAsset(prev.value, value) ? prev : { file, value }))
     })
     return () => {
       cancelled = true
     }
-  }, [resolver, file, key])
-  return state?.key === key ? state.value : undefined
+  }, [resolver, file, version])
+  return state && state.file === (file ?? "") ? state.value : undefined
+}
+
+/**
+ * Object URL for a resolved image: undefined while loading, null if it failed. Remounts reuse
+ * the loaded image without touching the network.
+ */
+export function useImageSrc(asset: ResolvedAsset): string | null | undefined {
+  const resolver = useContext(AssetContext)
+  const version = useSyncExternalStore(resolver.subscribe, resolver.getVersion)
+  const [state, setState] = useState<{ relPath: string; src: string | null } | null>(() => {
+    const src = resolver.peekImage(asset.relPath)
+    return src ? { relPath: asset.relPath, src } : null
+  })
+  useEffect(() => {
+    let cancelled = false
+    void resolver.loadImage(asset).then(src => {
+      if (cancelled) return
+      setState(prev => (prev?.relPath === asset.relPath && prev.src === src ? prev : { relPath: asset.relPath, src }))
+    })
+    return () => {
+      cancelled = true
+    }
+    // asset.url changes on a renewed root; the image is keyed by path and needn't reload.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resolver, asset.relPath, version])
+  return state?.relPath === asset.relPath ? state.src : undefined
 }

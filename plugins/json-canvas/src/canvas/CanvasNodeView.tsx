@@ -8,7 +8,7 @@ import { parseCanvas, computeBounds } from "./types"
 import type { CanvasDocument } from "./CanvasDocument"
 import type { AbstractionLevel } from "./abstraction"
 import { resolveColor } from "./colors"
-import { useAsset } from "../assets"
+import { useAsset, useImageSrc, type ResolvedAsset } from "../assets"
 import { CardLinkBase, cardMarkdownComponents } from "./card-links"
 import type { NodeTextBuffer } from "./NodeTextBuffer"
 
@@ -560,8 +560,45 @@ export const EmbeddedFilePreview = memo(function EmbeddedFilePreview({
   const asset = useAsset(file)
   if (asset === undefined) return <div className="h-full bg-muted/20" />
   if (asset === null) return <MissingFile file={file} />
-  return <ResolvedFilePreview file={file} url={asset.url} variant={variant} />
+  return <ResolvedFilePreview file={file} asset={asset} variant={variant} />
 })
+
+/**
+ * The first URL seen for a path. Preview URLs are renewed every ~10 minutes; an iframe or a
+ * fetched doc that already loaded keeps its URL instead of reloading (and blinking) each time.
+ */
+function usePinnedUrl(asset: ResolvedAsset): string {
+  const [pinned, setPinned] = useState({ relPath: asset.relPath, url: asset.url })
+  if (pinned.relPath !== asset.relPath) {
+    setPinned({ relPath: asset.relPath, url: asset.url })
+    return asset.url
+  }
+  return pinned.url
+}
+
+/** An image card: loaded once into memory, so scrolling it back into view costs no request. */
+function CanvasImage({ asset, file, thumbnail }: { asset: ResolvedAsset; file: string; thumbnail: boolean }) {
+  // Not found yet: show the name; the resolver keeps re-probing and swaps the image in when it lands.
+  if (asset.missing) return <MissingFile file={file} />
+  return <LoadedImage asset={asset} file={file} thumbnail={thumbnail} />
+}
+
+function LoadedImage({ asset, file, thumbnail }: { asset: ResolvedAsset; file: string; thumbnail: boolean }) {
+  const src = useImageSrc(asset)
+  if (src === null) return <MissingFile file={file} />
+  return (
+    <div className="flex h-full items-center justify-center bg-muted/30 overflow-hidden">
+      {src && (
+        <img
+          src={src}
+          alt={file}
+          className={thumbnail ? "h-full w-full object-cover" : "max-h-full max-w-full object-contain"}
+          draggable={false}
+        />
+      )}
+    </div>
+  )
+}
 
 function MissingFile({ file }: { file: string }) {
   return (
@@ -573,13 +610,14 @@ function MissingFile({ file }: { file: string }) {
 
 const ResolvedFilePreview = memo(function ResolvedFilePreview({
   file,
-  url,
+  asset,
   variant,
 }: {
   file: string
-  url: string
+  asset: ResolvedAsset
   variant: EmbeddedFilePreviewVariant
 }) {
+  const url = usePinnedUrl(asset)
   const isThumbnail = variant === "thumbnail"
   const ext = file.slice(file.lastIndexOf(".")).toLowerCase()
   const isImage = [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif"].includes(ext)
@@ -587,20 +625,7 @@ const ResolvedFilePreview = memo(function ResolvedFilePreview({
   const isCanvas = ext === ".canvas"
   const isHtml = ext === ".html" || ext === ".htm"
 
-  if (isImage) {
-    return (
-      <div className="flex h-full items-center justify-center bg-muted/30 overflow-hidden">
-        <img
-          src={url}
-          alt={file}
-          className={
-            isThumbnail ? "h-full w-full object-cover" : "max-h-full max-w-full object-contain"
-          }
-          draggable={false}
-        />
-      </div>
-    )
-  }
+  if (isImage) return <CanvasImage asset={asset} file={file} thumbnail={isThumbnail} />
 
   if (isMd) {
     return (
@@ -931,7 +956,11 @@ function RelativeLinkContent({ path }: { path: string }) {
   const asset = useAsset(path)
   if (asset === undefined) return <div className="h-full bg-muted/20" />
   if (asset === null) return <MissingFile file={path} />
-  return <SandboxedHtml url={asset.url} />
+  return <PinnedHtml asset={asset} />
+}
+
+function PinnedHtml({ asset }: { asset: ResolvedAsset }) {
+  return <SandboxedHtml url={usePinnedUrl(asset)} />
 }
 
 /** Keep markdown links/images to http(s), mailto and relative paths. */

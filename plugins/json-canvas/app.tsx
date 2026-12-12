@@ -50,8 +50,16 @@ function useAssetRoot(path: string, source: PluginFileOpenerProps["source"]) {
 function CanvasFileOpener({ path, source }: PluginFileOpenerProps) {
   const session = useDocSession({ path, source, autosaveMs: AUTOSAVE_MS, merge: mergeCanvas })
   const root = useAssetRoot(path, source)
-  const [resolverEpoch, setResolverEpoch] = useState(0)
-  const resolver = useMemo(() => new AssetResolver(root), [root, resolverEpoch])
+  // One resolver per open canvas: it outlives root renewals and external edits, so found
+  // images aren't re-probed or re-downloaded (see src/assets.tsx).
+  const sourceKey = JSON.stringify(source)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const resolver = useMemo(() => new AssetResolver(null), [path, sourceKey])
+  useEffect(() => {
+    resolver.activate()
+    return () => resolver.dispose()
+  }, [resolver])
+  useEffect(() => resolver.setRoot(root), [resolver, root])
   const navigate = useBbNavigate()
   const rpc = useRpc<typeof canvasContract>()
 
@@ -95,7 +103,7 @@ function CanvasFileOpener({ path, source }: PluginFileOpenerProps) {
         onOpenFile={file => void onOpenFile(file)}
         onOpenUrl={url => void navigate.openUrl(url)}
         onAttachFile={onAttachFile}
-        onExternalApplied={() => setResolverEpoch(v => v + 1)}
+        onExternalApplied={() => resolver.onExternalChange()}
       />
     </AssetProvider>
   )
