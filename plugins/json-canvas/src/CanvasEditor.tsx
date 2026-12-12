@@ -31,6 +31,8 @@ const MIN_SIZE = 40
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
 
 const noop = () => {}
+/** A paste this soon after a middle-button press/release is X11 primary-selection paste. */
+const MIDDLE_PASTE_WINDOW_MS = 1000
 
 function snapVal(v: number): number {
   return Math.round(v / SNAP) * SNAP
@@ -417,8 +419,24 @@ export function CanvasEditor({ session, onOpenFile, onOpenUrl, onAttachFile, onE
       setSelectedIds(new Set())
       setEditingNodeId(null)
     }
+    // Linux: a middle click pastes the primary selection (Firefox fires a real paste event).
+    // On the canvas the middle button pans, so a paste right after it is never deliberate —
+    // unless a paste shortcut was pressed in between. Text fields keep their middle-click paste.
+    let lastMiddleButton = -Infinity
+    let lastPasteKey = -Infinity
+    const onMiddle = (e: MouseEvent) => {
+      if (e.button === 1) lastMiddleButton = performance.now()
+    }
+    const onPasteKey = (e: KeyboardEvent) => {
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") || (e.shiftKey && e.key === "Insert"))
+        lastPasteKey = performance.now()
+    }
     const onPaste = (e: ClipboardEvent) => {
       if (isTypingTarget(e.target) || !canvasDoc.editable) return
+      if (performance.now() - lastMiddleButton < MIDDLE_PASTE_WINDOW_MS && lastPasteKey < lastMiddleButton) {
+        e.preventDefault()
+        return
+      }
       const clip = e.clipboardData ? readClip(e.clipboardData) : null
       if (clip) {
         e.preventDefault()
@@ -446,7 +464,13 @@ export function CanvasEditor({ session, onOpenFile, onOpenUrl, onAttachFile, onE
     containerEl.addEventListener("dragover", onDragOver)
     containerEl.addEventListener("drop", onDrop)
     containerEl.addEventListener("paste", onPaste)
+    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "auxclick"] as const)
+      containerEl.addEventListener(type, onMiddle, true)
+    containerEl.addEventListener("keydown", onPasteKey, true)
     return () => {
+      for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "auxclick"] as const)
+        containerEl.removeEventListener(type, onMiddle, true)
+      containerEl.removeEventListener("keydown", onPasteKey, true)
       containerEl.removeEventListener("dragover", onDragOver)
       containerEl.removeEventListener("drop", onDrop)
       containerEl.removeEventListener("paste", onPaste)

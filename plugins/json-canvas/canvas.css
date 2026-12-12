@@ -309,3 +309,16 @@
 .jc-toolbar .jc-swatch {
   cursor: pointer;
 }
+
+/* Space held: the whole board is a pan handle, cards and embedded pages included. */
+.jc-space-pan,
+.jc-space-pan * {
+  cursor: grab !important;
+}
+.jc-space-pan:active,
+.jc-space-pan:active * {
+  cursor: grabbing !important;
+}
+.jc-space-pan iframe {
+  pointer-events: none;
+}

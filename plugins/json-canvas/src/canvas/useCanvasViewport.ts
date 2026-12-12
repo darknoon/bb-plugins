@@ -26,6 +26,11 @@ export interface CanvasRect {
   bottom: number
 }
 
+function isTextTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null
+  return !!el?.closest?.("input, textarea, select, [contenteditable='true'], .cm-editor")
+}
+
 export function useCanvasViewport() {
   const contentRef = useRef<HTMLDivElement>(null)
   const stateRef = useRef<ViewportState>({ zoom: 1, scrollX: 0, scrollY: 0 })
@@ -181,9 +186,26 @@ export function useCanvasViewport() {
     return () => containerEl.removeEventListener("wheel", onWheel, { capture: true })
   }, [containerEl, getViewBounds, updateTransform])
 
-  // Middle-mouse pan
+  // Middle-mouse pan, and Space + drag (over cards too). Space only arms panning when focus
+  // isn't in a text field, so typing a space in a card is untouched.
   useEffect(() => {
     if (!containerEl) return
+
+    let spaceHeld = false
+    const setSpace = (held: boolean) => {
+      spaceHeld = held
+      containerEl.classList.toggle("jc-space-pan", held)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space" && e.key !== " ") return
+      if (isTextTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return
+      e.preventDefault() // no page scroll, no activating a focused button
+      if (!e.repeat) setSpace(true)
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space" || e.key === " ") setSpace(false)
+    }
+    const onBlur = () => setSpace(false)
 
     let panning = false
     let startX = 0
@@ -192,8 +214,11 @@ export function useCanvasViewport() {
     let startScrollY = 0
 
     const onDown = (e: PointerEvent) => {
-      if (e.button !== 1) return
+      if (e.button !== 1 && !(e.button === 0 && spaceHeld)) return
       e.preventDefault()
+      // Space-drag starts on a card as readily as on the background: keep the card from
+      // starting a drag or selection.
+      e.stopPropagation()
       panning = true
       startX = e.clientX
       startY = e.clientY
@@ -213,15 +238,32 @@ export function useCanvasViewport() {
       updateTransform()
     }
 
-    const onUp = () => {
+    const onUp = (e: PointerEvent) => {
+      if (panning && e.button === 0) {
+        // A Space-drag (or Space-click) ends with a click on whatever is under the pointer;
+        // don't let it select or open a card.
+        const swallow = (c: MouseEvent) => {
+          c.stopPropagation()
+          c.preventDefault()
+        }
+        window.addEventListener("click", swallow, { capture: true, once: true })
+        setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0)
+      }
       panning = false
       window.removeEventListener("pointermove", onMove)
       window.removeEventListener("pointerup", onUp)
     }
 
-    containerEl.addEventListener("pointerdown", onDown)
+    containerEl.addEventListener("pointerdown", onDown, true)
+    containerEl.addEventListener("keydown", onKeyDown)
+    window.addEventListener("keyup", onKeyUp)
+    window.addEventListener("blur", onBlur)
     return () => {
-      containerEl.removeEventListener("pointerdown", onDown)
+      containerEl.removeEventListener("pointerdown", onDown, true)
+      containerEl.removeEventListener("keydown", onKeyDown)
+      window.removeEventListener("keyup", onKeyUp)
+      window.removeEventListener("blur", onBlur)
+      setSpace(false)
       window.removeEventListener("pointermove", onMove)
       window.removeEventListener("pointerup", onUp)
     }

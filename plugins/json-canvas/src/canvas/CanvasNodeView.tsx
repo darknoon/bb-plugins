@@ -620,7 +620,7 @@ const ResolvedFilePreview = memo(function ResolvedFilePreview({
   const url = usePinnedUrl(asset)
   const isThumbnail = variant === "thumbnail"
   const ext = file.slice(file.lastIndexOf(".")).toLowerCase()
-  const isImage = [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif"].includes(ext)
+  const isImage = IMAGE_EXTS.includes(ext)
   const isMd = ext === ".md" || ext === ".mdx"
   const isCanvas = ext === ".canvas"
   const isHtml = ext === ".html" || ext === ".htm"
@@ -636,7 +636,8 @@ const ResolvedFilePreview = memo(function ResolvedFilePreview({
   }
 
   if (isCanvas) {
-    return <EmbeddedCanvasPreview url={url} />
+    const slash = asset.relPath.lastIndexOf("/")
+    return <EmbeddedCanvasPreview url={url} baseDir={slash === -1 ? "" : asset.relPath.slice(0, slash)} />
   }
 
   if (isHtml) {
@@ -836,8 +837,19 @@ function GroupLabelHandle({
   )
 }
 
-const EmbeddedCanvasPreview = memo(function EmbeddedCanvasPreview({ url }: { url: string }) {
+/** Most cards an embedded canvas preview draws; past this the rest are skipped. */
+const EMBEDDED_CANVAS_MAX_NODES = 400
+const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif"]
+
+/**
+ * A .canvas embedded as a file card: the nested board drawn for real — text, images, groups —
+ * at its own coordinates and scaled to fit, so a board of boards can be reviewed at a glance.
+ * Nested file paths resolve against the embedded canvas's folder first (`baseDir`).
+ */
+const EmbeddedCanvasPreview = memo(function EmbeddedCanvasPreview({ url, baseDir }: { url: string; baseDir: string }) {
   const [content, setContent] = useState<string | null>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const [box, setBox] = useState<{ width: number; height: number } | null>(null)
 
   useEffect(() => {
     fetch(url)
@@ -846,51 +858,96 @@ const EmbeddedCanvasPreview = memo(function EmbeddedCanvasPreview({ url }: { url
       .catch(() => setContent(null))
   }, [url])
 
-  if (content === null) {
-    return <div className="h-full bg-muted/20" />
-  }
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el) return
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry!.contentRect
+      setBox(prev => (prev && prev.width === width && prev.height === height ? prev : { width, height }))
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [content])
 
-  const canvas = parseCanvas(content)
-  if (canvas.nodes.length === 0) {
+  const canvas = content === null ? null : parseCanvas(content)
+  const nodes = canvas?.nodes.slice(0, EMBEDDED_CANVAS_MAX_NODES) ?? []
+  const bounds = nodes.length > 0 ? computeBounds(nodes) : null
+  if (!bounds || bounds.width <= 0 || bounds.height <= 0) {
     return <div className="h-full bg-muted/20" />
   }
-
-  const bounds = computeBounds(canvas.nodes)
-  if (bounds.width <= 0 || bounds.height <= 0) {
-    return <div className="h-full bg-muted/20" />
-  }
+  const scale = box ? Math.min(box.width / bounds.width, box.height / bounds.height) : 0
+  // Groups first so cards sit on top of them, as on the canvas.
+  const ordered = [...nodes.filter(n => n.type === "group"), ...nodes.filter(n => n.type !== "group")]
 
   return (
     <div className="h-full w-full overflow-hidden bg-muted/20 p-3">
-      <div className="relative h-full w-full">
-        {canvas.nodes.map(node => {
-          const isGroup = node.type === "group"
-          const colors = resolveColor(node.color, isGroup)
-          const pctLeft = ((node.x - bounds.left) / bounds.width) * 100
-          const pctTop = ((node.y - bounds.top) / bounds.height) * 100
-          const pctW = (node.width / bounds.width) * 100
-          const pctH = (node.height / bounds.height) * 100
-
-          return (
-            <div
-              key={node.id}
-              className="absolute rounded-sm border"
-              style={{
-                left: `${pctLeft}%`,
-                top: `${pctTop}%`,
-                width: `${pctW}%`,
-                height: `${pctH}%`,
-                borderColor: colors?.border ?? "var(--border)",
-                backgroundColor:
-                  colors?.bg ?? (isGroup ? "rgba(125, 125, 125, 0.06)" : "var(--card)"),
-              }}
-            />
-          )
-        })}
+      <div ref={boxRef} className="relative h-full w-full">
+        {scale > 0 && (
+          <div
+            className="absolute"
+            data-embedded-canvas
+            style={{
+              left: (box!.width - bounds.width * scale) / 2,
+              top: (box!.height - bounds.height * scale) / 2,
+              width: bounds.width,
+              height: bounds.height,
+              transform: `scale(${scale})`,
+              transformOrigin: "0 0",
+            }}
+          >
+            {ordered.map(node => (
+              <NestedCanvasNode key={node.id} node={node} left={bounds.left} top={bounds.top} baseDir={baseDir} />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )
 })
+
+function NestedCanvasNode({ node, left, top, baseDir }: { node: CanvasNode; left: number; top: number; baseDir: string }) {
+  const isGroup = node.type === "group"
+  const colors = resolveColor(node.color, isGroup)
+  return (
+    <div
+      className="absolute overflow-hidden rounded-lg border"
+      data-nested-node={node.type}
+      style={{
+        left: node.x - left,
+        top: node.y - top,
+        width: node.width,
+        height: node.height,
+        borderColor: colors?.border ?? "var(--border)",
+        backgroundColor: colors?.bg ?? (isGroup ? "rgba(125, 125, 125, 0.06)" : "var(--card)"),
+      }}
+    >
+      {isGroup && node.label && <div className="px-3 py-2 text-sm font-medium text-muted-foreground">{node.label}</div>}
+      {node.type === "text" && (
+        <div className="jc-prose h-full overflow-hidden p-3 text-sm">
+          <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={safeUrl}>
+            {node.text ?? ""}
+          </ReactMarkdown>
+        </div>
+      )}
+      {node.type === "file" && node.file && <NestedFile file={node.file} baseDir={baseDir} />}
+      {node.type === "link" && node.url && (
+        <div className="flex h-full items-center justify-center p-3 text-sm text-muted-foreground">
+          <span className="truncate">{node.url}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** A file card inside an embedded canvas: images for real, anything else by name (no recursion). */
+function NestedFile({ file, baseDir }: { file: string; baseDir: string }) {
+  const ext = file.slice(file.lastIndexOf(".")).toLowerCase()
+  const isImage = IMAGE_EXTS.includes(ext)
+  const asset = useAsset(isImage ? file : undefined, baseDir)
+  if (isImage && asset) return <CanvasImage asset={asset} file={file} thumbnail={false} />
+  if (isImage && asset === undefined) return <div className="h-full bg-muted/20" />
+  return <MissingFile file={file.split("/").pop() ?? file} />
+}
 
 const EmbeddedMarkdown = memo(function EmbeddedMarkdown({
   file,

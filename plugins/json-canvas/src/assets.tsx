@@ -71,7 +71,8 @@ export function assetUrl(root: AssetRoot, rel: string): string {
 const MISSING_RETRY_MS = [2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 60_000, 60_000, 60_000]
 
 interface Entry {
-  /** relPath when found; null while probing; "" never used. */
+  file: string
+  baseDir: string | undefined
   promise: Promise<{ relPath: string; missing: boolean } | null>
   settled?: { relPath: string; missing: boolean } | null
   retry?: ReturnType<typeof setTimeout>
@@ -82,6 +83,10 @@ interface ImageEntry {
   promise: Promise<string | null>
   objectUrl?: string
   size?: string | null
+}
+
+function entryKey(file: string, baseDir: string | undefined): string {
+  return baseDir === undefined ? file : `${baseDir}\u0000${file}`
 }
 
 function sameRootFolder(a: AssetRoot, b: AssetRoot): boolean {
@@ -123,13 +128,18 @@ export class AssetResolver {
     this.notify()
   }
 
-  resolve(file: string): Promise<ResolvedAsset | null> {
+  /**
+   * `baseDir` (relative to the root) is tried first — for files referenced from another file,
+   * such as the cards of an embedded .canvas, which are relative to that canvas's folder.
+   */
+  resolve(file: string, baseDir?: string): Promise<ResolvedAsset | null> {
     const root = this.root
     if (!root || !file) return Promise.resolve(null)
-    let entry = this.entries.get(file)
+    const key = entryKey(file, baseDir)
+    let entry = this.entries.get(key)
     if (!entry) {
-      entry = this.probe(file, root, 0)
-      this.entries.set(file, entry)
+      entry = this.probe(file, baseDir, root, 0)
+      this.entries.set(key, entry)
     }
     return entry.promise.then(found => {
       const current = this.root
@@ -138,17 +148,18 @@ export class AssetResolver {
   }
 
   /** The resolved asset if already known, so a remount can render without waiting a tick. */
-  peek(file: string): ResolvedAsset | null | undefined {
-    const settled = this.entries.get(file)?.settled
+  peek(file: string, baseDir?: string): ResolvedAsset | null | undefined {
+    const settled = this.entries.get(entryKey(file, baseDir))?.settled
     if (settled === undefined || !this.root) return undefined
     if (settled === null) return null
     return { url: assetUrl(this.root, settled.relPath), relPath: settled.relPath, missing: settled.missing }
   }
 
-  private probe(file: string, root: AssetRoot, tries: number): Entry {
-    const entry: Entry = { tries, promise: Promise.resolve(null) }
+  private probe(file: string, baseDir: string | undefined, root: AssetRoot, tries: number): Entry {
+    const entry: Entry = { file, baseDir, tries, promise: Promise.resolve(null) }
+    const key = entryKey(file, baseDir)
     entry.promise = (async () => {
-      const candidates = candidatePaths(file, root.searchDirs)
+      const candidates = candidatePaths(file, baseDir === undefined ? root.searchDirs : [baseDir, ...root.searchDirs])
       for (const rel of candidates) {
         try {
           const r = await fetch(assetUrl(root, rel), { method: "HEAD" })
@@ -163,18 +174,18 @@ export class AssetResolver {
     })()
     void entry.promise.then(found => {
       entry.settled = found
-      if (found?.missing && !this.disposed && this.entries.get(file) === entry && tries < MISSING_RETRY_MS.length) {
-        entry.retry = setTimeout(() => this.reprobe(file, entry), MISSING_RETRY_MS[tries])
+      if (found?.missing && !this.disposed && this.entries.get(key) === entry && tries < MISSING_RETRY_MS.length) {
+        entry.retry = setTimeout(() => this.reprobe(key, entry), MISSING_RETRY_MS[tries])
       }
     })
     return entry
   }
 
-  private reprobe(file: string, stale: Entry): void {
+  private reprobe(key: string, stale: Entry): void {
     const root = this.root
-    if (this.disposed || !root || this.entries.get(file) !== stale) return
-    const next = this.probe(file, root, stale.tries + 1)
-    this.entries.set(file, next)
+    if (this.disposed || !root || this.entries.get(key) !== stale) return
+    const next = this.probe(stale.file, stale.baseDir, root, stale.tries + 1)
+    this.entries.set(key, next)
     void next.promise.then(found => {
       if (found && !found.missing) {
         this.images.delete(found.relPath)
@@ -312,26 +323,27 @@ function sameAsset(a: ResolvedAsset | null | undefined, b: ResolvedAsset | null 
  * undefined while resolving, null if unresolvable. Keeps the last answer while a lookup is
  * re-run (renewed root, retried path), so cards never blink back to a placeholder.
  */
-export function useAsset(file: string | undefined): ResolvedAsset | null | undefined {
+export function useAsset(file: string | undefined, baseDir?: string): ResolvedAsset | null | undefined {
   const resolver = useContext(AssetContext)
   const version = useSyncExternalStore(resolver.subscribe, resolver.getVersion)
-  const [state, setState] = useState<{ file: string; value: ResolvedAsset | null } | null>(() =>
-    file ? (resolver.peek(file) === undefined ? null : { file, value: resolver.peek(file)! }) : null,
-  )
+  const [state, setState] = useState<{ file: string; value: ResolvedAsset | null } | null>(() => {
+    const known = file ? resolver.peek(file, baseDir) : undefined
+    return file && known !== undefined ? { file, value: known } : null
+  })
   useEffect(() => {
     let cancelled = false
     if (!file) {
       setState({ file: "", value: null })
       return
     }
-    void resolver.resolve(file).then(value => {
+    void resolver.resolve(file, baseDir).then(value => {
       if (cancelled) return
       setState(prev => (prev?.file === file && sameAsset(prev.value, value) ? prev : { file, value }))
     })
     return () => {
       cancelled = true
     }
-  }, [resolver, file, version])
+  }, [resolver, file, baseDir, version])
   return state && state.file === (file ?? "") ? state.value : undefined
 }
 

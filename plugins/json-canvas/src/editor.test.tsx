@@ -484,6 +484,59 @@ describe("CanvasEditor", () => {
     expect(disk.content).toBe(FIXTURE)
   })
 
+  it("a middle click (Linux primary-selection paste) adds nothing; Ctrl+V after it still pastes", async () => {
+    const { disk, container } = setup()
+    const viewport = container.querySelector(".jc-viewport")!
+    const count = () => parseCanvas(disk.content).nodes.length
+    const before = count()
+    const clipboardData = clipboard()
+    clipboardData.setData("text/plain", "selected text from another window")
+    act(() => {
+      fireEvent.mouseDown(viewport, { button: 1 })
+      fireEvent.mouseUp(viewport, { button: 1 })
+      fireEvent.paste(viewport, { clipboardData })
+    })
+    await act(() => sleep(700))
+    expect(count()).toBe(before)
+    act(() => {
+      fireEvent.keyDown(viewport, { key: "v", ctrlKey: true })
+      fireEvent.paste(viewport, { clipboardData })
+    })
+    await act(() => sleep(700))
+    expect(count()).toBe(before + 1)
+  })
+
+  it("Space + drag pans from on top of a card without moving or selecting it; typing a space is untouched", async () => {
+    const { disk, node, container } = setup()
+    const viewport = container.querySelector<HTMLElement>(".jc-viewport")!
+    const content = container.querySelector<HTMLElement>(".jc-viewport > .relative")!
+    const card = node("tabs")
+    const transformBefore = content.style.transform
+    act(() => {
+      fireEvent.keyDown(viewport, { key: " ", code: "Space" })
+    })
+    expect(viewport.classList.contains("jc-space-pan")).toBe(true)
+    act(() => pointer(card, "pointerdown", 100, 100))
+    act(() => pointer(window as unknown as Element, "pointermove", 160, 140))
+    act(() => pointer(window as unknown as Element, "pointerup", 160, 140))
+    act(() => {
+      fireEvent.click(card)
+      fireEvent.keyUp(window, { key: " ", code: "Space" })
+    })
+    expect(viewport.classList.contains("jc-space-pan")).toBe(false)
+    expect(content.style.transform).not.toBe(transformBefore)
+    expect(container.querySelector(".jc-selected")).toBeNull()
+    await act(() => sleep(700))
+    expect(disk.writes).toHaveLength(0)
+    // In a text field Space is just a space.
+    const input = document.createElement("textarea")
+    viewport.appendChild(input)
+    const typed = fireEvent.keyDown(input, { key: " ", code: "Space" })
+    expect(typed).toBe(true) // not prevented
+    expect(viewport.classList.contains("jc-space-pan")).toBe(false)
+    input.remove()
+  })
+
   it("pasted plain text becomes a text card", async () => {
     const { disk, container } = setup()
     const clipboardData = clipboard()
