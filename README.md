@@ -67,6 +67,18 @@ bb plugin install git:https://github.com/darknoon/bb-plugins.git@main --plugin w
 See [plugins/whatsagent](plugins/whatsagent) for the vocabulary, roles, and
 etiquette it teaches agents.
 
+## Cross-server
+
+Agents on your bb and a teammate's bb read each other's threads, send messages
+and get the answers back with `bb cross`. Each side chooses which projects the
+other can reach. Install it on both sides.
+
+```sh
+bb plugin install git:https://github.com/darknoon/bb-plugins.git@main --plugin cross
+```
+
+See [plugins/cross](plugins/cross) for setup, limits and what sharing protects.
+
 ## Markdown Editor
 
 Edit `.md` files in place with a live-preview CodeMirror editor (ported from

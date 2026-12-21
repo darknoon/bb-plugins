@@ -1,0 +1,39 @@
+{
+  "name": "bb-plugin-cross",
+  "version": "0.1.0",
+  "description": "Let agents on your bb and a teammate's bb read each other's threads and send messages, limited to the projects each of you shares.",
+  "type": "module",
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.157"
+  },
+  "bb": {
+    "name": "Cross-server",
+    "description": "Let agents on your bb and a teammate's bb read each other's threads and send messages, limited to the projects each of you shares.",
+    "branding": {
+      "icon": "Link"
+    },
+    "server": "./server.ts",
+    "skills": [
+      "skills"
+    ]
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "better-sqlite3": "^12.0.0",
+    "cron-parser": "^5.11.0",
+    "hono": "^4.11.9",
+    "typescript": "^5.7.0",
+    "vitest": "^5.1.2"
+  }
+}
