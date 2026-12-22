@@ -183,19 +183,9 @@ export class Store {
     return this.many<{ peer: string; remote_thread: string; remote_title: string; local_thread: string }>(`SELECT * FROM following`);
   }
 
-  // -- Limits --
-  countTraffic(kind: "message" | "notice", peer: string, remoteThread: string, localThread: string, since: number): number {
-    return this.one<{ n: number }>(
-      `SELECT count(*) AS n FROM traffic WHERE kind = ? AND peer = ? AND remote_thread = ? AND local_thread = ? AND at > ?`,
-      kind,
-      peer,
-      remoteThread,
-      localThread,
-      since,
-    )!.n;
-  }
-  addTraffic(kind: "message" | "notice" | "started", peer: string, remoteThread: string, localThread: string, at: number) {
-    this.run(`INSERT INTO traffic VALUES (?, ?, ?, ?, ?)`, peer, remoteThread, localThread, kind, at);
+  // -- Who wrote first --
+  addStarted(peer: string, remoteThread: string, localThread: string, at: number) {
+    this.run(`INSERT INTO traffic VALUES (?, ?, ?, 'started', ?)`, peer, remoteThread, localThread, at);
   }
   /** Whether our thread wrote to theirs recently, which lets theirs write back. */
   weStarted(peer: string, remoteThread: string, localThread: string, since: number): boolean {

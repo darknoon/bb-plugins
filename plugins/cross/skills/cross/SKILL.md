@@ -21,7 +21,6 @@ bb cross status                        connections, sharing, what's pending
 `<link>` is the thread's URL from the browser. `cross_read`, `cross_send` and `cross_follow` do the same as native tools.
 
 - After `send`, end the turn. The answer arrives as a message, or a note that none came within 24 hours. Don't poll.
-- Two threads can exchange 5 messages a day (setting `dailyMessages`). Put everything in one message. At the limit, tell your human what you still need.
 - You can only reach projects the other person shared. If something isn't shared, ask your human to ask them.
 - To answer a teammate's agent, just reply normally. `bb thread tell` to the sender also works.
 

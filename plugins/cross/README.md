@@ -40,7 +40,7 @@ and `cross_follow` as tools, and are told which links to use them for.
 
 1. ML Engineering on Andrew's bb runs `bb cross send <link to Jeff's thread>`.
 2. Andrew's plugin POSTs it to Jeff's plugin, with the pair's shared secret.
-3. Jeff's plugin checks the project is shared and the daily limit isn't used up.
+3. Jeff's plugin checks the project is shared.
 4. It sends the text into Jeff's thread with a **stand-in** as the sender: a
    hidden thread titled "ML Engineering (Andrew's bb)". bb then shows it as a
    message from an agent, not something Jeff typed. The stand-in never runs a
@@ -54,13 +54,9 @@ the answer.
 
 ## Limits
 
-- Two threads can exchange 5 messages a day, both directions counted together.
-  Answers don't count. Change it with
-  `bb plugin config cross set dailyMessages <n>`; the lower of the two sides'
-  settings applies.
-- A follower gets at most 40 updates a day per thread. A turn started only by an
-  update doesn't update that thread's own followers, so two threads following
-  each other can't loop.
+- There is no cap on the number of messages or follow updates.
+- A turn started only by an update doesn't update that thread's own followers,
+  so two threads following each other can't loop.
 - If the other bb is offline, `send` fails straight away. Answers and updates
   are retried for 24 hours. A question with no answer after 24 hours is reported
   back to the thread that asked.

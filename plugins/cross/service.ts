@@ -32,7 +32,6 @@ import {
 import { DAY_MS, PeerFile, Store, type IncomingQuestion, type Peer } from "./store";
 
 export const RELAY_PROMPT = "[Cross-server stand-in thread. It only labels messages from another bb and never needs a reply.]";
-const NOTICES_PER_DAY = 40;
 const INVITE_MS = DAY_MS;
 const RETRY_DELAYS_MS = [15_000, 60_000, 300_000, 900_000];
 
@@ -42,7 +41,6 @@ type RequestOf<Op extends PeerRequest["op"]> = Extract<PeerRequest, { op: Op }>;
 export interface Settings {
   name: string;
   url: string;
-  dailyMessages: number;
 }
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -173,16 +171,14 @@ export class CrossService {
     if (!trimmed) throw new CrossError("The message is empty.", "empty");
     if (trimmed.length > MAX_MESSAGE_CHARS) throw new CrossError(`The message is ${trimmed.length} characters; the limit is ${MAX_MESSAGE_CHARS}.`, "too_long");
     const now = this.now();
-    await this.checkLimit(peer, threadId, localThread);
     const fromTitle = titleOf(await this.bb.sdk.threads.get({ threadId: localThread }));
     const id = randomUUID();
     // Recorded first, so an answer that beats this response still finds its question.
     this.store.addOutgoing({ id, peer: peer.id, remote_thread: threadId, remote_title: threadId, local_thread: localThread, created: now });
     try {
       const result = await this.call(peer, { op: "send", id, from: localThread, fromTitle, threadId, text: trimmed }, sendResult);
-      this.store.addTraffic("message", peer.id, threadId, localThread, now);
-      this.store.addTraffic("started", peer.id, threadId, localThread, now);
-      return { peer, ...result, left: Math.max(0, (await this.settings()).dailyMessages - this.usedToday(peer, threadId, localThread)) };
+      this.store.addStarted(peer.id, threadId, localThread, now);
+      return { peer, ...result };
     } catch (cause) {
       this.store.closeOutgoing(id);
       throw cause;
@@ -202,19 +198,6 @@ export class CrossService {
     // Ours is gone already, so notices are refused even if this call fails.
     await this.call(peer, { op: "unfollow", from: localThread, threadId }, okResult).catch((cause) => this.bb.log.warn(`unfollow: ${message(cause)}`));
     return { peer, was };
-  }
-
-  private usedToday(peer: Peer, remoteThread: string, localThread: string) {
-    return this.store.countTraffic("message", peer.id, remoteThread, localThread, this.now() - DAY_MS);
-  }
-  private async checkLimit(peer: Peer, remoteThread: string, localThread: string) {
-    const { dailyMessages } = await this.settings();
-    if (this.usedToday(peer, remoteThread, localThread) >= dailyMessages)
-      throw new CrossError(
-        `These two threads have already exchanged ${dailyMessages} messages in the last 24 hours, which is the limit. Tell your human what you still need; they can raise it with \`bb plugin config cross set dailyMessages <n>\`.`,
-        "limit",
-        429,
-      );
   }
 
   // --------------------------------------------------------------- connecting
@@ -444,7 +427,6 @@ export class CrossService {
     const thread = await this.localThread(request.threadId);
     if (!this.isShared(peer, thread.projectId) && !this.store.weStarted(peer.id, request.from, thread.id, now - DAY_MS)) throw await this.notShared(peer);
     if (thread.archivedAt) throw new CrossError(`"${titleOf(thread)}" is archived, so it can't take messages.`, "archived", 410);
-    await this.checkLimit(peer, request.from, thread.id);
     if (!this.store.firstSight(request.id, now)) return { title: titleOf(thread), queued: false };
     const question: IncomingQuestion = { id: request.id, peer: peer.id, remote_thread: request.from, local_thread: thread.id, queued_id: null, armed: 0, created: now };
     this.store.addIncoming(question);
@@ -459,7 +441,6 @@ export class CrossService {
       );
       if (sent.delivery === "sent") this.store.armIncoming(request.id);
       else this.store.holdIncoming(request.id, sent.queuedMessage.id);
-      this.store.addTraffic("message", peer.id, request.from, thread.id, now);
       return { title: titleOf(thread), queued: sent.delivery === "queued" };
     } catch (cause) {
       this.store.closeIncoming(request.id);
@@ -624,11 +605,7 @@ export class CrossService {
       for (const follower of this.store.followersOf(thread.id)) {
         const peer = this.peers.get(follower.peer);
         if (!peer || answered.has(`${follower.peer}:${follower.remote_thread}`) || !this.isShared(peer, thread.projectId)) continue;
-        const used = this.store.countTraffic("notice", peer.id, follower.remote_thread, thread.id, this.now() - DAY_MS);
-        if (used >= NOTICES_PER_DAY) continue;
-        this.store.addTraffic("notice", peer.id, follower.remote_thread, thread.id, this.now());
-        const last = used === NOTICES_PER_DAY - 1 ? `\n\n(That's ${NOTICES_PER_DAY} updates in 24 hours, so they pause for now. Use \`bb cross read\` to check.)` : "";
-        this.queueReply(peer.id, thread, { kind: "notice", to: follower.remote_thread, text: clip(reply, MAX_NOTICE_CHARS, "Use `bb cross read` for the rest.") + last, failed });
+        this.queueReply(peer.id, thread, { kind: "notice", to: follower.remote_thread, text: clip(reply, MAX_NOTICE_CHARS, "Use `bb cross read` for the rest."), failed });
       }
     }
     await this.flush();

@@ -206,11 +206,11 @@ describe("messages", () => {
     await jeff.ok("thr_design", "send", andrew.link("thr_other"), "a question back");
     expect(andrew.last().input[0]!.text).toContain("a question back");
   });
-  it("stops at the daily limit, counting both directions", async () => {
-    for (let i = 0; i < 4; i++) await andrew.ok("thr_ml", "send", jeff.link("thr_design"), `Q${i}`);
+  it("doesn't cap how many messages two threads exchange", async () => {
+    for (let i = 0; i < 30; i++) await andrew.ok("thr_ml", "send", jeff.link("thr_design"), `Q${i}`);
+    expect(jeff.last().input[0]!.text).toContain("Q29");
     await jeff.ok("thr_design", "send", andrew.link("thr_ml"), "back");
-    for (const [server, from, to] of [[andrew, "thr_ml", jeff.link("thr_design")], [jeff, "thr_design", andrew.link("thr_ml")]] as const)
-      expect((await server.run(from, "send", to, "one more")).stderr).toContain("limit");
+    expect(andrew.last().input[0]!.text).toContain("back");
   });
   it("says so when the thread fails or is archived before answering", async () => {
     await andrew.ok("thr_ml", "send", jeff.link("thr_design"), "Q1");
