@@ -1,52 +1,27 @@
-import { spawn, execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, statSync, statfsSync } from "node:fs";
-import { rm, lstat } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { annotate, cacheFile, checkRemovable, fmtBytes, outline, type ViewNode } from "./model";
+import { annotate, fmtBytes, machineIdFile, outline, type ViewNode } from "./model";
+import { createEngine, machineStateSchema, type MachineState } from "./engine";
+import { hostContract, hostSignals } from "./host-contract";
 
-const progressSchema = z.object({
-  files: z.number(),
-  dirs: z.number(),
-  bytes: z.number(),
-  skipped: z.number(),
-  current: z.string().optional(),
-  ms: z.number(),
-});
-/** What a running scan is expected to total, for a progress bar and time left. */
-const expectSchema = z.object({
-  /** "history": the last finished scan of this folder; "disk": the volume's used space. */
-  source: z.enum(["history", "disk"]),
-  bytes: z.number(),
-  files: z.number().nullable(),
-  ms: z.number().nullable(),
-});
-export type Expect = z.infer<typeof expectSchema>;
-export type Progress = z.infer<typeof progressSchema>;
-const stateSchema = z.object({
-  phase: z.enum(["starting", "idle", "scanning", "cancelling", "ready", "error"]),
-  root: z.string().nullable(),
-  /** Folder being scanned right now (differs from root while grafting a "Scan anyway"). */
-  scanning: z.string().nullable(),
-  progress: progressSchema.nullable(),
-  expect: expectSchema.nullable(),
-  last: progressSchema.extend({ root: z.string(), at: z.number(), cancelled: z.boolean() }).nullable(),
-  error: z.string().nullable(),
-  home: z.string(),
-  /** Privacy-guarded folders are skipped automatically only on macOS hosts. */
-  macos: z.boolean(),
-  allowed: z.array(z.string()),
-  /** Mounted disks: "/" plus anything under /Volumes, with size and free space. */
-  disks: z.array(z.object({ path: z.string(), name: z.string(), size: z.number(), free: z.number(), saved: z.boolean() })),
-  /** Other folders with a saved scan (not home, not a disk). */
-  folders: z.array(z.string()),
+export type { Expect, Progress } from "./engine";
+
+const machineSchema = z.object({ id: z.string(), name: z.string(), local: z.boolean(), connected: z.boolean() });
+const stateSchema = machineStateSchema.extend({
+  /** The machine this state describes. */
+  host: z.string(),
+  /** Every machine bb is connected to; the local one runs the scanner in this server. */
+  machines: z.array(machineSchema),
   /** The delete-set run in progress (or the last one, until dismissed). */
   job: z
     .object({
+      host: z.string(),
       mode: z.enum(["trash", "delete"]),
       total: z.number(),
       done: z.number(),
@@ -59,6 +34,7 @@ const stateSchema = z.object({
     .nullable(),
 });
 export type State = z.infer<typeof stateSchema>;
+export type Machine = z.infer<typeof machineSchema>;
 const suggestionSchema = z.object({
   id: z.string(),
   path: z.string(),
@@ -73,32 +49,50 @@ const suggestionSchema = z.object({
 export type Suggestion = z.infer<typeof suggestionSchema>;
 const ok = z.object({ ok: z.boolean(), message: z.string().optional() });
 const viewNode: z.ZodType<ViewNode> = z.any();
+/** Which machine a call is about; omitted means the bb server's own machine. */
+const H = { host: z.string().nullish() };
 
 export const contract = defineRpcContract({
-  state: { input: z.null(), output: stateSchema },
-  scan: { input: z.object({ root: z.string().min(1) }), output: ok },
+  state: { input: z.object(H), output: stateSchema },
+  scan: { input: z.object({ ...H, root: z.string().min(1) }), output: ok },
   /** Show a folder: switch to its saved scan if there is one, else scan it. */
-  open: { input: z.object({ root: z.string().min(1) }), output: ok },
-  cancel: { input: z.null(), output: ok },
-  allow: { input: z.object({ path: z.string() }), output: ok },
-  forget: { input: z.object({ path: z.string() }), output: ok },
-  view: { input: z.object({ path: z.string(), depth: z.number().int().min(1).max(6) }), output: viewNode },
-  suggestions: { input: z.null(), output: z.array(suggestionSchema) },
-  add: { input: z.object({ path: z.string(), reason: z.string().max(500).optional() }), output: ok },
+  open: { input: z.object({ ...H, root: z.string().min(1) }), output: ok },
+  cancel: { input: z.object(H), output: ok },
+  allow: { input: z.object({ ...H, path: z.string() }), output: ok },
+  forget: { input: z.object({ ...H, path: z.string() }), output: ok },
+  view: { input: z.object({ ...H, path: z.string(), depth: z.number().int().min(1).max(6) }), output: viewNode },
+  suggestions: { input: z.object(H), output: z.array(suggestionSchema) },
+  add: { input: z.object({ ...H, path: z.string(), reason: z.string().max(500).optional() }), output: ok },
   dismiss: { input: z.object({ id: z.string() }), output: ok },
-  clear: { input: z.null(), output: ok },
-  run: { input: z.object({ mode: z.enum(["trash", "delete"]) }), output: ok },
+  clear: { input: z.object(H), output: ok },
+  run: { input: z.object({ ...H, mode: z.enum(["trash", "delete"]) }), output: ok },
   stopRun: { input: z.null(), output: ok },
 });
 
-/** Where the compiled Rust core lives, next to dist/ or the sources. */
-function binary(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  for (const c of [path.join(here, "..", "bin", "diskscan"), path.join(here, "bin", "diskscan")]) if (existsSync(c)) return c;
-  throw Error("diskscan binary missing: run `npm run build:core` in plugins/disk-usage");
+const here = path.dirname(fileURLToPath(import.meta.url));
+/** The compiled Rust core for a platform, next to dist/ or the sources. */
+function binaryFor(platform: string, arch: string): string {
+  const name = platform === "darwin" && arch === "arm64" ? "diskscan" : platform === "linux" && arch === "x64" ? "diskscan-linux-x64" : null;
+  if (!name) throw Error(`No Disk Usage scanner build for ${platform}/${arch}`);
+  for (const c of [path.join(here, "..", "bin", name), path.join(here, "bin", name)]) if (existsSync(c)) return c;
+  throw Error(`Scanner build bin/${name} missing: see plugins/disk-usage/README.md`);
 }
+const binary = () => binaryFor(process.platform, process.arch);
 
-type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
+/** Calls one machine's scanner, here or through its host entry. */
+type MachineApi = {
+  state(): Promise<MachineState>;
+  scan(root: string, by?: string): Promise<string>;
+  open(root: string): Promise<void>;
+  cancel(): Promise<void>;
+  allow(p: string): Promise<void>;
+  forget(p: string): Promise<void>;
+  view(p: string, depth: number, minFrac: number): Promise<ViewNode>;
+  top(p: string, limit: number): Promise<{ files: { path: string; size: number }[] }>;
+  measure(p: string): Promise<number>;
+  exists(paths: string[]): Promise<boolean[]>;
+  remove(p: string, mode: "trash" | "delete"): Promise<number>;
+};
 
 export default function diskUsage(bb: BbPluginApi) {
   const db = bb.storage.database();
@@ -108,8 +102,10 @@ export default function diskUsage(bb: BbPluginApi) {
     `CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   ]);
   // Added after the first release; migrate() does not re-run on existing databases here.
-  if (!(db.prepare("PRAGMA table_info(suggestions)").all() as { name: string }[]).some((c) => c.name === "error"))
-    db.exec("ALTER TABLE suggestions ADD COLUMN error TEXT");
+  const cols = (db.prepare("PRAGMA table_info(suggestions)").all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes("error")) db.exec("ALTER TABLE suggestions ADD COLUMN error TEXT");
+  /** '' is the bb server's own machine. */
+  if (!cols.includes("host")) db.exec("ALTER TABLE suggestions ADD COLUMN host TEXT NOT NULL DEFAULT ''");
   const getSetting = <T>(k: string, d: T): T => {
     const r = db.prepare("SELECT value FROM settings WHERE key=?").get(k) as { value: string } | undefined;
     return r ? JSON.parse(r.value) : d;
@@ -118,10 +114,159 @@ export default function diskUsage(bb: BbPluginApi) {
     db.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(k, JSON.stringify(v));
 
   const home = os.homedir();
+  const publish = () => bb.realtime.publish("state", {});
+
+  // ---- this machine ---------------------------------------------------------
+  const engine = createEngine({
+    binary,
+    home,
+    settings: { get: getSetting, set: setSetting },
+    log: bb.log,
+    onChange(scanned) {
+      if (scanned) markGone(LOCAL);
+      publish();
+    },
+  });
+  engine.start();
+  bb.onDispose(() => engine.dispose());
+  const LOCAL = "";
+  const local: MachineApi = {
+    state: () => engine.getState(),
+    scan: (r, by) => engine.scan(r, by),
+    open: (r) => engine.open(r),
+    cancel: () => engine.cancel(),
+    allow: (p) => engine.allow(p),
+    forget: async (p) => engine.forget(p),
+    view: (p, d, f) => engine.view(p, d, f),
+    top: (p, l) => engine.top(p, l),
+    measure: (p) => engine.measure(p),
+    exists: async (ps) => engine.exists(ps),
+    remove: (p, m) => engine.remove(p, m),
+  };
+
+  // ---- other machines, through the host entry --------------------------------
+  // A random id in this machine's cache folder tells which host entry runs here.
+  const idFile = machineIdFile(home);
+  let token = "";
+  try {
+    token = readFileSync(idFile, "utf8").trim();
+  } catch {}
+  if (!token) {
+    token = randomUUID();
+    mkdirSync(path.dirname(idFile), { recursive: true });
+    writeFileSync(idFile, token);
+  }
+  const host = bb.hosts.experimental_client({ contract: hostContract, experimental_signals: hostSignals });
+  /** Per host: "local" when it is this machine, else the scanner sha it holds. */
+  const known = new Map<string, "local" | string>();
+  const shas = new Map<string, string>();
+  const shaOf = (file: string) => {
+    if (!shas.has(file)) shas.set(file, createHash("sha256").update(readFileSync(file)).digest("hex"));
+    return shas.get(file)!;
+  };
+  /** Learn who a host is and make sure it has this plugin's scanner build. */
+  async function prepare(hostId: string): Promise<"local" | "remote"> {
+    const k = known.get(hostId);
+    if (k) return k === "local" ? "local" : "remote";
+    const id = await host.call("ident", null, { hostId, timeoutMs: 10_000 });
+    if (id.token === token) return known.set(hostId, "local"), "local";
+    const file = binaryFor(id.platform, id.arch);
+    const sha = shaOf(file);
+    if (id.binSha !== sha) {
+      const bytes = readFileSync(file);
+      const CHUNK = 256 << 10;
+      bb.log.info(`Installing the scanner on ${hostId} (${id.platform}/${id.arch})`);
+      for (let off = 0; off < bytes.length; off += CHUNK)
+        await host.call(
+          "install",
+          { sha, offset: off, data: bytes.subarray(off, off + CHUNK).toString("base64"), done: off + CHUNK >= bytes.length },
+          { hostId, timeoutMs: 60_000 },
+        );
+    }
+    known.set(hostId, sha);
+    return "remote";
+  }
+  host.experimental_onWorkerExit(({ hostId }) => {
+    if (known.get(hostId) !== "local") known.delete(hostId);
+  });
+  host.experimental_onSignal("changed", ({ hostId, payload }) => {
+    if (payload.scanned) markGone(hostId).catch(() => {});
+    publish();
+  });
+  function remote(hostId: string): MachineApi {
+    const c = async <M extends keyof typeof hostContract & string>(m: M, input: any, timeoutMs = 30_000): Promise<any> => {
+      try {
+        return await host.call(m, input, { hostId, timeoutMs });
+      } catch (e) {
+        // The host lost its copy (plugin data reset): install again and retry once.
+        if (!/not installed/.test(String((e as Error).message))) throw e;
+        known.delete(hostId);
+        await prepare(hostId);
+        return host.call(m, input, { hostId, timeoutMs });
+      }
+    };
+    return {
+      state: () => c("state", null),
+      scan: async (root, by) => (await c("scan", { root, by })).root,
+      open: async (root) => void (await c("open", { root })),
+      cancel: async () => void (await c("cancel", null)),
+      allow: async (p) => void (await c("allow", { path: p })),
+      forget: async (p) => void (await c("forget", { path: p })),
+      view: (p, depth, minFrac) => c("view", { path: p, depth, minFrac }),
+      top: (p, limit) => c("top", { path: p, limit }),
+      measure: (p) => c("measure", { path: p }),
+      exists: (paths) => c("exists", { paths }),
+      remove: (p, mode) => c("remove", { path: p, mode }, 30 * 60_000),
+    };
+  }
+  /** The machine a call is about: '' or the server's own host id means here. */
+  async function machine(hostId: string | null | undefined): Promise<{ key: string; m: MachineApi }> {
+    if (!hostId || hostId === LOCAL) return { key: LOCAL, m: local };
+    if ((await prepare(hostId)) === "local") return { key: LOCAL, m: local };
+    return { key: hostId, m: remote(hostId) };
+  }
+
+  /** Connected machines, the local one marked (found by its host entry's id). */
+  let machinesAt = 0;
+  let machinesCache: Machine[] = [];
+  async function machines(): Promise<Machine[]> {
+    if (Date.now() - machinesAt < 30_000) return machinesCache;
+    let hosts: { id: string; name: string; status: string }[] = [];
+    try {
+      hosts = (await bb.sdk.hosts.list()) as typeof hosts;
+    } catch (e) {
+      bb.log.warn(`machine list unavailable: ${e}`);
+    }
+    const out: Machine[] = [];
+    for (const h of hosts) {
+      const connected = h.status === "connected";
+      let isLocal = known.get(h.id) === "local";
+      if (!known.has(h.id) && connected)
+        isLocal = await host
+          .call("ident", null, { hostId: h.id, timeoutMs: 5000 })
+          .then((i) => i.token === token && (known.set(h.id, "local"), true))
+          .catch(() => false);
+      out.push({ id: isLocal ? LOCAL : h.id, name: h.name, local: isLocal, connected });
+    }
+    if (!out.some((m) => m.local)) out.unshift({ id: LOCAL, name: os.hostname().replace(/\.local$/, ""), local: true, connected: true });
+    out.sort((a, b) => Number(b.local) - Number(a.local));
+    machinesCache = out;
+    machinesAt = Date.now();
+    return out;
+  }
+  const machineName = async (key: string) => (await machines()).find((m) => m.id === key)?.name ?? key;
+  /** Agents name a machine; match it to a host id. */
+  async function machineByName(name: string | undefined): Promise<string> {
+    if (!name) return LOCAL;
+    const all = await machines();
+    const m = all.find((x) => x.id === name || x.name.toLowerCase() === name.toLowerCase());
+    if (!m) throw Error(`No machine "${name}". Machines: ${all.map((x) => x.name).join(", ")}`);
+    return m.id;
+  }
 
   // ---- bb folder titles: thread-storage/<thread> and thread workspaces get the thread's title.
   // Only this plugin knows about bb; the Rust core just reports paths.
-  let titles = new Map<string, { title: string; threadId: string }>();
+  let titles = new Map<string, Map<string, { title: string; threadId: string }>>();
   let titlesAt = 0;
   let titlesJob: Promise<void> | null = null;
   async function loadTitles() {
@@ -133,415 +278,162 @@ export default function diskUsage(bb: BbPluginApi) {
         if (page.length < 200) break;
       }
     const name = (t: (typeof threads)[number]) => (t.title || t.titleFallback || "").trim().slice(0, 80);
-    const byId = new Map(threads.map((t) => [t.id, t]));
     const byEnv = new Map<string, (typeof threads)[number]>();
     for (const t of threads) {
       const prev = t.environmentId ? byEnv.get(t.environmentId) : undefined;
       if (t.environmentId && name(t) && (!prev || t.updatedAt > prev.updatedAt)) byEnv.set(t.environmentId, t);
     }
-    const next = new Map<string, { title: string; threadId: string }>();
+    const next = new Map<string, Map<string, { title: string; threadId: string }>>();
+    const put = (key: string, p: string, v: { title: string; threadId: string }) => {
+      if (!next.has(key)) next.set(key, new Map());
+      next.get(key)!.set(p, v);
+    };
     for (let offset = 0; ; offset += 200) {
       const page = await bb.sdk.environments.list({ limit: 200, offset });
       for (const e of page) {
         // Project checkouts keep their folder name; per-thread workspaces get the thread title.
         if (!e.isWorktree && e.workspaceProvisionType !== "personal") continue;
         const t = byEnv.get(e.id);
-        if (t && e.path) next.set(e.path, { title: name(t), threadId: t.id });
+        const key = known.get(e.hostId) === "local" ? LOCAL : e.hostId;
+        if (t && e.path) put(key, e.path, { title: name(t), threadId: t.id });
       }
       if (page.length < 200) break;
     }
     const storage = process.env.BB_THREAD_STORAGE ? path.dirname(process.env.BB_THREAD_STORAGE) : path.join(home, ".bb", "thread-storage");
-    for (const t of byId.values()) if (name(t)) next.set(path.join(storage, t.id), { title: name(t), threadId: t.id });
+    for (const t of threads) if (name(t)) put(LOCAL, path.join(storage, t.id), { title: name(t), threadId: t.id });
     titles = next;
     titlesAt = Date.now();
   }
   /** Titles at most two minutes old; a refresh never blocks a view for long. */
-  async function freshTitles() {
+  async function freshTitles(key: string) {
     if (Date.now() - titlesAt > 120_000 && !titlesJob)
-      titlesJob = loadTitles()
+      titlesJob = machines()
+        .then(loadTitles)
         .catch((e) => console.warn("disk-usage: thread titles unavailable", e))
         .finally(() => (titlesJob = null));
     if (titlesJob && titlesAt === 0) await Promise.race([titlesJob, new Promise((r) => setTimeout(r, 3000))]);
-    return titles;
+    return titles.get(key) ?? new Map();
   }
 
-  const state: State = {
-    phase: "starting",
-    root: null,
-    scanning: null,
-    progress: null,
-    expect: null,
-    last: getSetting("last", null),
-    error: null,
-    home,
-    macos: process.platform === "darwin",
-    allowed: getSetting("allowed", [] as string[]),
-    disks: [],
-    folders: [],
-    job: null,
-  };
-  /** Roots of saved scans, decoded from the cache file names. */
-  function listFolders(skip: string[]): string[] {
-    let names: string[] = [];
-    try {
-      names = readdirSync(path.dirname(cacheFile("/", home)));
-    } catch {}
-    return names
-      .filter((n) => n.endsWith(".json"))
-      .map((n) => n.slice(0, -5).replaceAll("%2F", "/").replaceAll("%25", "%"))
-      .filter((r) => r.startsWith("/") && !skip.includes(r))
-      .sort();
-  }
-  /** "/" and each real volume under /Volumes (skips the "Macintosh HD" link to /). */
-  function listDisks(): State["disks"] {
-    const out: State["disks"] = [];
-    const add = (p: string, name: string) => {
-      try {
-        const fs = statfsSync(p);
-        out.push({ path: p, name, size: fs.blocks * fs.bsize, free: fs.bavail * fs.bsize, saved: existsSync(cacheFile(p, home)) });
-      } catch {}
-    };
-    add("/", process.platform === "darwin" ? "Whole Mac" : "/");
-    if (process.platform === "darwin") {
-      let names: string[] = [];
-      try {
-        names = readdirSync("/Volumes");
-      } catch {}
-      const volDev = statSync("/Volumes").dev;
-      for (const n of names) {
-        const p = `/Volumes/${n}`;
-        try {
-          const st = lstatSync(p);
-          if (st.isDirectory() && st.dev !== volDev) add(p, n);
-        } catch {}
-      }
-    }
-    return out;
-  }
-  const publish = () => bb.realtime.publish("state", {});
-
-  // The tree is cached in the same place the `diskscan` CLI uses, so agents'
-  // `bb disk-usage show` and this panel share one scan.
-  let synced = 0;
-  const save = () =>
-    state.root
-      ? call({ cmd: "save", file: cacheFile(state.root, home) }).then(
-          () => (synced = Date.now()),
-          (e) => bb.log.warn(`save failed: ${e}`),
-        )
-      : Promise.resolve();
-  async function load(root: string) {
-    const s = await call<{ root: string; size: number; files: number; scannedAt: number }>({ cmd: "load", file: cacheFile(root, home) });
-    synced = Date.now();
-    state.root = s.root;
-    state.phase = "ready";
-    // The status line describes the scan on screen.
-    if (state.last?.root !== s.root) {
-      const h = history()[s.root];
-      state.last = { root: s.root, files: s.files, dirs: 0, bytes: s.size, skipped: h?.skipped ?? 0, ms: h?.ms ?? 0, cancelled: false, at: s.scannedAt };
-      setSetting("last", state.last); // so a plugin restart reopens the scan on screen
-    }
-  }
-  /** Pick up a scan the CLI refreshed since we last loaded or saved. */
-  async function syncFromCache() {
-    if (!state.root || state.phase === "scanning" || state.phase === "cancelling") return;
-    try {
-      if (statSync(cacheFile(state.root, home)).mtimeMs > synced + 1000) await load(state.root);
-    } catch {}
-  }
-
-  // ---- the Rust core as a child process -----------------------------------
-  let child: ChildProcessWithoutNullStreams | null = null;
-  const pending = new Map<string, Pending>();
-  let disposed = false;
-  let restarts = 0;
-
-  function call<T = any>(cmd: Record<string, unknown>): Promise<T> {
-    if (!child) return Promise.reject(Error(state.error ?? "Scanner is not running"));
-    const id = randomUUID();
-    return new Promise<T>((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      child!.stdin.write(JSON.stringify({ ...cmd, id }) + "\n");
-    });
-  }
-
-  function onLine(line: string) {
-    let m: any;
-    try {
-      m = JSON.parse(line);
-    } catch {
-      return bb.log.warn(`diskscan: ${line.slice(0, 200)}`);
-    }
-    if (m.event) return onEvent(m);
-    const p = pending.get(m.id);
-    if (!p) return;
-    pending.delete(m.id);
-    m.ok ? p.resolve(m.result) : p.reject(Error(m.error));
-  }
-
-  let lastPublish = 0;
-  function onEvent(m: any) {
-    if (m.event === "ready") return;
-    if (m.event === "scan_started") {
-      state.phase = "scanning";
-      state.scanning = m.root;
-      state.progress = null;
-      state.error = null;
-    } else if (m.event === "progress") {
-      if (state.phase !== "cancelling") state.phase = "scanning";
-      state.progress = progressSchema.parse(m);
-      // Progress arrives every 250ms; the UI refetches on each publish.
-      if (Date.now() - lastPublish < 400) return;
-    } else if (m.event === "scan_done") {
-      const { files, dirs, bytes, skipped, ms, cancelled } = m;
-      state.scanning = null;
-      state.progress = null;
-      state.expect = null;
-      if (!m.graft) {
-        state.last = { root: m.root, files, dirs, bytes, skipped, ms, cancelled, at: Date.now() };
-        setSetting("last", state.last);
-        if (!cancelled) setSetting("history", { ...history(), [m.root]: { bytes, files, ms, skipped } });
-      }
-      if (cancelled) state.phase = state.root ? "ready" : "idle";
-      else {
-        if (!m.graft) state.root = m.root;
-        state.phase = "ready";
-        save();
-        markGone();
-      }
-    }
-    lastPublish = Date.now();
-    publish();
-  }
-
-  function start() {
-    let bin: string;
-    try {
-      bin = binary();
-    } catch (e) {
-      state.phase = "error";
-      state.error = String((e as Error).message);
-      return publish();
-    }
-    const c = spawn(bin, ["serve"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, HOME: home } });
-    child = c;
-    let buf = "";
-    c.stdout.setEncoding("utf8").on("data", (d: string) => {
-      buf += d;
-      let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        onLine(buf.slice(0, i));
-        buf = buf.slice(i + 1);
-      }
-    });
-    c.stderr.setEncoding("utf8").on("data", (d: string) => bb.log.warn(`diskscan: ${d.trim()}`));
-    c.on("exit", (code) => {
-      child = null;
-      for (const p of pending.values()) p.reject(Error("Scanner exited"));
-      pending.clear();
-      if (disposed) return;
-      state.phase = "error";
-      state.scanning = null;
-      state.error = `Scanner exited (code ${code}); restarting`;
-      publish();
-      if (restarts++ < 5) setTimeout(start, 1000 * restarts);
-    });
-    const prev = state.last?.root ?? home;
-    if (existsSync(cacheFile(prev, home)))
-      load(prev)
-        .then(publish)
-        .catch((e) => {
-          bb.log.warn(`could not load saved scan: ${e}`);
-          state.phase = "idle";
-          publish();
-        });
-    else {
-      state.phase = "idle";
-      publish();
-    }
-  }
-  start();
-  bb.onDispose(() => {
-    disposed = true;
-    child?.kill();
-  });
-
-  // ---- suggestions -------------------------------------------------------
-  const suggestions = () =>
+  // ---- delete set ------------------------------------------------------------
+  const suggestions = (key: string) =>
     db
       .prepare(
-        "SELECT * FROM suggestions ORDER BY status IN ('open','queued','removing') DESC, CASE WHEN status IN ('open','queued','removing') THEN size END DESC, at DESC LIMIT 500",
+        "SELECT * FROM suggestions WHERE host=? ORDER BY status IN ('open','queued','removing') DESC, CASE WHEN status IN ('open','queued','removing') THEN size END DESC, at DESC LIMIT 500",
       )
-      .all() as Suggestion[];
-  const setStatus = (where: string, status: Suggestion["status"], ...args: unknown[]) =>
-    db.prepare(`UPDATE suggestions SET status=? WHERE status='open' AND ${where}`).run(status, ...args);
+      .all(key) as Suggestion[];
   const setItem = (id: string, status: Suggestion["status"], error: string | null = null) =>
     db.prepare("UPDATE suggestions SET status=?, error=? WHERE id=?").run(status, error, id);
   // A run interrupted by a restart leaves items queued; put them back in the set.
   db.prepare("UPDATE suggestions SET status='open' WHERE status IN ('queued','removing')").run();
 
   /** Add to the delete set (agents and the human both use this). */
-  async function addToSet(p: string, reason: string, threadId: string): Promise<string> {
-    if (!state.root) throw Error("No scan yet");
-    const bad = checkRemovable(p, state.root, home);
-    if (bad) throw Error(bad);
-    const size = await sizeOf(p);
-    if (size === null) throw Error("Not in the current scan");
-    const dup = db.prepare("SELECT id FROM suggestions WHERE path=? AND status='open'").get(p) as { id: string } | undefined;
+  async function addToSet(key: string, m: MachineApi, p: string, reason: string, threadId: string): Promise<string> {
+    const size = await m.measure(p);
+    const dup = db.prepare("SELECT id FROM suggestions WHERE host=? AND path=? AND status='open'").get(key, p) as { id: string } | undefined;
     if (dup) db.prepare("UPDATE suggestions SET reason=?, size=?, threadId=?, at=? WHERE id=?").run(reason, size, threadId, Date.now(), dup.id);
-    else db.prepare("INSERT INTO suggestions(id,path,size,reason,threadId,at,status) VALUES(?,?,?,?,?,?,?)").run(randomUUID(), p, size, reason, threadId, Date.now(), "open");
+    else
+      db.prepare("INSERT INTO suggestions(id,path,size,reason,threadId,at,status,host) VALUES(?,?,?,?,?,?,?,?)").run(
+        randomUUID(),
+        p,
+        size,
+        reason,
+        threadId,
+        Date.now(),
+        "open",
+        key,
+      );
     publish();
     return fmtBytes(size);
   }
 
-  async function removeOne(p: string, mode: "trash" | "delete"): Promise<number> {
-    if (!state.root) throw Error("No scan yet");
-    const bad = checkRemovable(p, state.root, home);
-    if (bad) throw Error(bad);
-    await lstat(p);
-    if (mode === "trash")
-      await new Promise<void>((res, rej) =>
-        execFile("/usr/bin/trash", [p], (err, _o, stderr) => (err ? rej(Error(stderr.trim() || err.message)) : res())),
-      );
-    else await rm(p, { recursive: true, force: false });
-    const freed = await call<{ removed: number }>({ cmd: "remove", path: p }).catch(() => ({ removed: 0 }));
-    bb.log.info(`${mode === "trash" ? "Trashed" : "Deleted"} ${p} (${fmtBytes(freed.removed)})`);
-    return freed.removed;
-  }
-
+  let job: State["job"] = null;
   let stopRequested = false;
-  /** Work through the delete set one item at a time, publishing progress. */
-  async function runSet(mode: "trash" | "delete") {
+  /** Work through one machine's delete set one item at a time, publishing progress. */
+  async function runSet(key: string, m: MachineApi, mode: "trash" | "delete") {
     // Parents first, so a child inside a removed folder is simply "gone".
-    const items = suggestions()
+    const items = suggestions(key)
       .filter((i) => i.status === "open")
       .sort((a, b) => a.path.length - b.path.length);
     for (const i of items) setItem(i.id, "queued");
     stopRequested = false;
-    state.job = { mode, total: items.length, done: 0, failed: 0, freed: 0, bytes: items.reduce((t, i) => t + i.size, 0), current: null, running: true };
+    const j: NonNullable<State["job"]> = (job = { host: key, mode, total: items.length, done: 0, failed: 0, freed: 0, bytes: items.reduce((t, i) => t + i.size, 0), current: null, running: true });
     publish();
     for (const i of items) {
       if (stopRequested) {
         setItem(i.id, "open");
         continue;
       }
-      state.job.current = i.path;
+      j.current = i.path;
       setItem(i.id, "removing");
       publish();
       try {
-        if (!existsSync(i.path)) setItem(i.id, "gone");
+        if (!(await m.exists([i.path]))[0]) setItem(i.id, "gone");
         else {
-          state.job.freed += await removeOne(i.path, mode);
+          j.freed += await m.remove(i.path, mode);
           setItem(i.id, mode === "trash" ? "trashed" : "deleted");
         }
       } catch (e) {
-        state.job.failed++;
+        j.failed++;
         setItem(i.id, "failed", String((e as Error).message ?? e));
       }
-      state.job.done++;
+      j.done++;
       publish();
     }
-    state.job.current = null;
-    state.job.running = false;
-    save();
+    j.current = null;
+    j.running = false;
+    if (key === LOCAL) engine.save();
     publish();
   }
 
   /** After a fresh scan, close suggestions whose path no longer exists. */
-  function markGone() {
-    for (const s of suggestions().filter((s) => s.status === "open"))
-      if (!existsSync(s.path)) setStatus("id=?", "gone", s.id);
-  }
-
-  async function sizeOf(p: string): Promise<number | null> {
-    try {
-      const v = await call<ViewNode>({ cmd: "view", path: p, depth: 0, min_frac: 0 });
-      return v.size;
-    } catch {
-      return null;
-    }
-  }
-
-  const history = () => {
-    const h = getSetting<Record<string, { bytes: number; files: number; ms: number; skipped?: number }>>("history", {});
-    // Seed from the last scan recorded before history existed.
-    if (state.last && !state.last.cancelled && !h[state.last.root]) h[state.last.root] = { bytes: state.last.bytes, files: state.last.files, ms: state.last.ms };
-    return h;
-  };
-  function expectFor(root: string): Expect | null {
-    const h = history()[root];
-    if (h) return { source: "history", bytes: h.bytes, files: h.files, ms: h.ms };
-    // A whole-volume scan: the volume's used space (APFS reports the container).
-    try {
-      const st = statSync(root);
-      const parent = statSync(path.dirname(root));
-      if (root === "/" || st.dev !== parent.dev) {
-        const fs = statfsSync(root);
-        return { source: "disk", bytes: (fs.blocks - fs.bfree) * fs.bsize, files: null, ms: null };
-      }
-    } catch {}
-    return null;
-  }
-
-  async function startScan(root: string, graft = false, by = "panel") {
-    const norm = path.resolve(root.replace(/^~(?=$|\/)/, home));
-    bb.log.info(`${graft ? "Scan anyway" : "Scan"} of ${norm} started from ${by}`);
-    await call({ cmd: "scan", root: norm, home, allow: state.allowed, graft });
-    state.phase = "scanning";
-    state.scanning = norm;
-    state.expect = graft ? null : expectFor(norm);
+  async function markGone(key: string) {
+    const open = suggestions(key).filter((s) => s.status === "open");
+    if (!open.length) return;
+    const m = key === LOCAL ? local : remote(key);
+    const there = await m.exists(open.map((s) => s.path));
+    open.forEach((s, i) => there[i] || db.prepare("UPDATE suggestions SET status='gone' WHERE id=? AND status='open'").run(s.id));
     publish();
-    return norm;
   }
 
   // ---- RPC (UI only; the destructive `remove` is never exposed to agents) -
   bb.rpc.register(contract, {
-    async state() {
-      await syncFromCache();
-      state.disks = listDisks();
-      state.folders = listFolders([home, ...state.disks.map((d) => d.path)]);
-      return state;
+    async state({ host: h }) {
+      const all = await machines();
+      const { key, m } = await machine(h);
+      const st = await m.state();
+      return { ...st, host: key, machines: all, job: job?.host === key ? job : null };
     },
-    async scan({ root }) {
-      await startScan(root);
+    async scan({ host: h, root }) {
+      await (await machine(h)).m.scan(root);
       return { ok: true };
     },
-    async open({ root }) {
-      const norm = path.resolve(root.replace(/^~(?=$|\/)/, home));
-      if (state.phase === "scanning" || state.phase === "cancelling") throw Error("A scan is running");
-      if (norm === state.root) return { ok: true };
-      if (existsSync(cacheFile(norm, home))) {
-        await load(norm);
-        bb.log.info(`Switched to saved scan of ${norm}`);
-        publish();
-        return { ok: true };
-      }
-      await startScan(norm);
+    async open({ host: h, root }) {
+      await (await machine(h)).m.open(root);
       return { ok: true };
     },
-    async cancel() {
-      await call({ cmd: "cancel" });
-      if (state.phase === "scanning") state.phase = "cancelling";
-      publish();
+    async cancel({ host: h }) {
+      await (await machine(h)).m.cancel();
       return { ok: true };
     },
-    async allow({ path: p }) {
-      if (!state.allowed.includes(p)) state.allowed = [...state.allowed, p];
-      setSetting("allowed", state.allowed);
-      // Scan just that folder and graft it into the current tree.
-      await startScan(p, true);
+    async allow({ host: h, path: p }) {
+      await (await machine(h)).m.allow(p);
       return { ok: true };
     },
-    async forget({ path: p }) {
-      state.allowed = state.allowed.filter((a) => a !== p);
-      setSetting("allowed", state.allowed);
-      publish();
+    async forget({ host: h, path: p }) {
+      await (await machine(h)).m.forget(p);
       return { ok: true };
     },
-    view: async ({ path: p, depth }) => annotate(await call<ViewNode>({ cmd: "view", path: p, depth, min_frac: 0.004 }), await freshTitles()),
-    suggestions: () => suggestions(),
-    async add({ path: p, reason }) {
-      const size = await addToSet(p, reason?.trim() || "Added by you", "");
+    async view({ host: h, path: p, depth }) {
+      const { key, m } = await machine(h);
+      return annotate(await m.view(p, depth, 0.004), await freshTitles(key));
+    },
+    async suggestions({ host: h }) {
+      return suggestions((await machine(h)).key);
+    },
+    async add({ host: h, path: p, reason }) {
+      const { key, m } = await machine(h);
+      const size = await addToSet(key, m, p, reason?.trim() || "Added by you", "");
       return { ok: true, message: `Added to delete set (${size})` };
     },
     dismiss({ id }) {
@@ -549,15 +441,17 @@ export default function diskUsage(bb: BbPluginApi) {
       publish();
       return { ok: true };
     },
-    clear() {
-      db.prepare("UPDATE suggestions SET status='dismissed' WHERE status IN ('open','failed')").run();
-      if (state.job && !state.job.running) state.job = null;
+    async clear({ host: h }) {
+      const { key } = await machine(h);
+      db.prepare("UPDATE suggestions SET status='dismissed' WHERE host=? AND status IN ('open','failed')").run(key);
+      if (job && job.host === key && !job.running) job = null;
       publish();
       return { ok: true };
     },
-    run({ mode }) {
-      if (state.job?.running) throw Error("Already removing the delete set");
-      runSet(mode).catch((e) => bb.log.warn(`delete set run failed: ${e}`));
+    async run({ host: h, mode }) {
+      if (job?.running) throw Error("Already removing a delete set");
+      const { key, m } = await machine(h);
+      runSet(key, m, mode).catch((e) => bb.log.warn(`delete set run failed: ${e}`));
       return { ok: true };
     },
     stopRun() {
@@ -567,41 +461,42 @@ export default function diskUsage(bb: BbPluginApi) {
   });
 
   // ---- agent tools: read the scan and suggest, never delete --------------
-  const needScan = () => {
-    if (!state.root) throw Error("No disk scan yet. Ask the human to open Disk Usage in the bb sidebar and press Scan, or call disk_usage_scan.");
-  };
+  const machineParam = z.string().optional().describe("Machine name from bb's machine list. Default: the bb server's machine.");
+  const on = async (key: string) => (key === LOCAL ? "" : ` on ${await machineName(key)}`);
   bb.agents.registerTool({
     name: "disk_usage_scan",
     description:
-      "Start a Disk Usage scan of a folder (default: home). Privacy-protected macOS folders (Photos, Messages, Mail, Desktop, Documents, Downloads, app containers…) are skipped; only the human can allow them from the Disk Usage panel. Returns immediately; poll disk_usage_view until the scan is done.",
+      "Start a Disk Usage scan of a folder (default: home) on any connected bb machine. Privacy-protected macOS folders (Photos, Messages, Mail, Desktop, Documents, Downloads, app containers…) are skipped; only the human can allow them from the Disk Usage panel. Returns immediately; poll disk_usage_view until the scan is done.",
     presentation: { label: { pending: "Starting disk scan", completed: "Started disk scan" } },
-    parameters: z.object({ root: z.string().optional().describe("Absolute folder to scan; ~ allowed. Default: home.") }),
-    async execute({ root }, ctx) {
-      if (state.phase === "scanning") return `A scan of ${state.scanning} is already running.`;
-      const r = await startScan(root ?? home, false, `agent thread ${ctx.threadId}`);
-      return `Scanning ${r}. The human can watch progress in the Disk Usage panel.`;
+    parameters: z.object({ root: z.string().optional().describe("Absolute folder to scan; ~ allowed. Default: home."), machine: machineParam }),
+    async execute({ root, machine: name }, ctx) {
+      const { key, m } = await machine(await machineByName(name));
+      const r = await m.scan(root ?? "~", `agent thread ${ctx.threadId}`);
+      return `Scanning ${r}${await on(key)}. The human can watch progress in the Disk Usage panel.`;
     },
   });
   bb.agents.registerTool({
     name: "disk_usage_view",
     description:
-      "Show the largest folders and files under a path from the latest Disk Usage scan, as an indented outline with sizes. Skipped folders were not read (privacy-protected or other volumes).",
+      "Show the largest folders and files under a path from the latest Disk Usage scan of a machine, as an indented outline with sizes. Skipped folders were not read (privacy-protected or other volumes).",
     presentation: { label: { pending: "Reading disk usage", completed: "Read disk usage" } },
     parameters: z.object({
       path: z.string().optional().describe("Absolute path inside the scan. Default: scan root."),
       depth: z.number().int().min(1).max(4).optional().describe("Levels to expand (default 2)."),
       largestFiles: z.number().int().min(0).max(200).optional().describe("Also list this many largest individual files (≥256 KB) under the path."),
+      machine: machineParam,
     }),
-    async execute({ path: p, depth, largestFiles }) {
-      await syncFromCache();
-      if (state.phase === "scanning")
-        return `Scan of ${state.scanning} still running: ${state.progress ? `${state.progress.files} files, ${fmtBytes(state.progress.bytes)} so far` : "starting"}. Try again shortly.`;
-      needScan();
-      const target = p ?? state.root!;
-      const v = annotate(await call<ViewNode>({ cmd: "view", path: target, depth: depth ?? 2, min_frac: 0.01 }), await freshTitles());
-      let text = `Scan of ${state.root} from ${new Date(v.scannedAt ?? 0).toISOString()}:\n${outline(v)}`;
+    async execute({ path: p, depth, largestFiles, machine: name }) {
+      const { key, m } = await machine(await machineByName(name));
+      const st = await m.state();
+      if (st.phase === "scanning")
+        return `Scan of ${st.scanning}${await on(key)} still running: ${st.progress ? `${st.progress.files} files, ${fmtBytes(st.progress.bytes)} so far` : "starting"}. Try again shortly.`;
+      if (!st.root) throw Error("No disk scan yet. Ask the human to open Disk Usage in the bb sidebar and press Scan, or call disk_usage_scan.");
+      const target = p ?? st.root;
+      const v = annotate(await m.view(target, depth ?? 2, 0.01), await freshTitles(key));
+      let text = `Scan of ${st.root}${await on(key)} from ${new Date(v.scannedAt ?? 0).toISOString()}:\n${outline(v)}`;
       if (largestFiles) {
-        const top = await call<{ files: { path: string; size: number }[] }>({ cmd: "top", path: target, limit: largestFiles });
+        const top = await m.top(target, largestFiles);
         text += `\n\nLargest files:\n${top.files.map((f) => `${fmtBytes(f.size).padStart(9)}  ${f.path}`).join("\n")}`;
       }
       return text;
@@ -617,41 +512,43 @@ export default function diskUsage(bb: BbPluginApi) {
         .array(z.object({ path: z.string().describe("Absolute path from the scan."), reason: z.string().min(5).max(500) }))
         .min(1)
         .max(50),
+      machine: machineParam,
     }),
-    async execute({ items }, ctx) {
-      needScan();
+    async execute({ items, machine: name }, ctx) {
+      const { key, m } = await machine(await machineByName(name));
       const out: string[] = [];
       for (const it of items) {
         try {
-          out.push(`added ${it.path} (${await addToSet(it.path, it.reason, ctx.threadId)})`);
+          out.push(`added ${it.path} (${await addToSet(key, m, it.path, it.reason, ctx.threadId)})`);
         } catch (e) {
           out.push(`skipped ${it.path}: ${(e as Error).message}`);
         }
       }
       publish();
-      return out.join("\n") + "\nThe human reviews the delete set in the Disk Usage panel.";
+      return out.join("\n") + `\nThe human reviews the delete set${await on(key)} in the Disk Usage panel.`;
     },
   });
   // @-mention a folder: the agent gets its sizes from the cached scan, so a
-  // conversation about disk usage never needs its own rescan.
+  // conversation about disk usage never needs its own rescan. Mention ids are
+  // a path here, or "<host id>:<path>" on another machine.
   const ago = (t: number) => {
     const m = Math.round((Date.now() - t) / 60000);
     return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
   };
-  const tildeP = (p: string) => (p === home ? "~" : p.startsWith(home + "/") ? "~" + p.slice(home.length) : p);
+  const tildeP = (p: string, h = home) => (p === h ? "~" : p.startsWith(h + "/") ? "~" + p.slice(h.length) : p);
   bb.ui.registerMentionProvider({
     id: "folder",
     label: "Disk Usage",
     async search({ query }) {
-      await syncFromCache();
-      if (!state.root) return [];
+      const st = await engine.getState();
+      if (!st.root) return [];
       const q = query.trim();
       if (q.startsWith("/") || q.startsWith("~")) {
         const p = path.resolve(q.replace(/^~(?=$|\/)/, home));
-        const v = await call<ViewNode>({ cmd: "view", path: p, depth: 0, min_frac: 0 }).catch(() => null);
+        const v = await engine.view(p, 0, 0).catch(() => null);
         return v ? [{ id: p, title: tildeP(p), subtitle: fmtBytes(v.size) }] : [];
       }
-      const v = await call<ViewNode>({ cmd: "view", path: state.root, depth: 2, min_frac: 0.002 });
+      const v = await engine.view(st.root, 2, 0.002);
       const rows: ViewNode[] = [v];
       for (const c of v.children ?? []) {
         rows.push(c);
@@ -663,19 +560,24 @@ export default function diskUsage(bb: BbPluginApi) {
         .slice(0, 12)
         .map((n) => ({ id: n.path, title: tildeP(n.path), subtitle: fmtBytes(n.size) }));
     },
-    async resolve(p) {
-      await syncFromCache();
-      if (!state.root) return { context: "Disk Usage: no scan yet." };
-      const v = await call<ViewNode>({ cmd: "view", path: p, depth: 3, min_frac: 0.01 });
-      const top = await call<{ files: { path: string; size: number }[] }>({ cmd: "top", path: p, limit: 15 });
-      const inSet = suggestions().filter((i) => i.status === "open" && (i.path === p || i.path.startsWith(p + "/")));
+    async resolve(id) {
+      const i = id.indexOf(":/");
+      const { key, m } = await machine(i > 0 ? id.slice(0, i) : LOCAL);
+      const p = i > 0 ? id.slice(i + 1) : id;
+      const st = await m.state();
+      if (!st.root) return { context: "Disk Usage: no scan yet." };
+      const where = await on(key);
+      const v = await m.view(p, 3, 0.01);
+      const top = await m.top(p, 15);
+      const inSet = suggestions(key).filter((s) => s.status === "open" && (s.path === p || s.path.startsWith(p + "/")));
+      const mArg = key === LOCAL ? "" : ` (pass machine: "${await machineName(key)}")`;
       return {
         context: [
-          `The user attached ${tildeP(p)} from the Disk Usage panel. Sizes come from the cached scan of ${tildeP(state.root)} (${ago(v.scannedAt ?? 0)}); use them as-is and do not rescan unless the user asks. disk_usage_view reads deeper levels from the same cache.`,
+          `The user attached ${tildeP(p, st.home)}${where} from the Disk Usage panel. Sizes come from the cached scan of ${tildeP(st.root, st.home)} (${ago(v.scannedAt ?? 0)}); use them as-is and do not rescan unless the user asks. disk_usage_view${mArg} reads deeper levels from the same cache.`,
           outline(v),
           top.files.length ? `Largest files:\n${top.files.map((f) => `${fmtBytes(f.size).padStart(9)}  ${f.path}`).join("\n")}` : "",
-          inSet.length ? `Already in the delete set:\n${inSet.map((i) => `${fmtBytes(i.size).padStart(9)}  ${i.path}`).join("\n")}` : "",
-          "To propose removals, add them to the user's delete set with disk_usage_suggest; the user removes them from the panel.",
+          inSet.length ? `Already in the delete set:\n${inSet.map((s) => `${fmtBytes(s.size).padStart(9)}  ${s.path}`).join("\n")}` : "",
+          `To propose removals, add them to the user's delete set with disk_usage_suggest${mArg}; the user removes them from the panel.`,
         ]
           .filter(Boolean)
           .join("\n\n"),
@@ -683,7 +585,7 @@ export default function diskUsage(bb: BbPluginApi) {
     },
   });
 
-  // `bb disk-usage show|refresh|clear|list …` runs the cached diskscan CLI.
+  // `bb disk-usage show|refresh|clear|list …` runs the cached diskscan CLI on this machine.
   bb.cli.register({
     name: "disk-usage",
     summary: "Disk usage from a cached scan (show, refresh, clear, list); shares the Disk Usage panel's scan",
@@ -698,7 +600,7 @@ export default function diskUsage(bb: BbPluginApi) {
       return new Promise((resolve) =>
         execFile(binary(), args.length ? args : ["help"], { maxBuffer: 32 << 20, env: { ...process.env, HOME: home } }, (err, stdout, stderr) => {
           resolve({ exitCode: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout, stderr });
-          if (args[0] === "refresh" || args[0] === "clear") syncFromCache().then(publish);
+          if (args[0] === "refresh" || args[0] === "clear") engine.syncFromCache().then(publish);
         }),
       );
     },

@@ -14,7 +14,10 @@
     },
     "server": "./server.ts",
     "app": "./app.tsx",
-    "skills": ["skills"]
+    "host": "./host.ts",
+    "skills": [
+      "skills"
+    ]
   },
   "dependencies": {
     "zod": "^4.6.5"

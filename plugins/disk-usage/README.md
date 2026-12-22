@@ -23,3 +23,12 @@ Scans are cached in `~/Library/Caches/diskscan/` (or `~/.cache/diskscan`). The p
     bb plugin build . && bb plugin install path:$PWD
 
 `build:core` removes the old binary before copying. Overwriting a binary in place makes macOS kill the new process (SIGKILL), because of its cached code signature.
+
+## Other machines
+
+The scope menu lists every machine bb is connected to. The server scans its own machine directly. For any other machine it calls the plugin's host entry (`host.ts`) on that machine's daemon. On first use, the server pushes that machine's scanner build into the plugin's data folder there and checks its sha256.
+
+- macOS arm64 uses `bin/diskscan`.
+- Linux x86_64 uses `bin/diskscan-linux-x64`. Build it on a Linux x86_64 machine with `cargo build --release` in `core/`, then copy `target/release/diskscan` to `bin/diskscan-linux-x64`.
+
+The delete set is kept per machine. Agent tools take an optional `machine` name.

@@ -76,3 +76,8 @@ export function cacheFile(root: string, home: string, env = process.env, platfor
     (platform === "darwin" ? path.join(home, "Library/Caches/diskscan") : path.join(env.XDG_CACHE_HOME ?? path.join(home, ".cache"), "diskscan"));
   return path.join(dir, root.replaceAll("%", "%25").replaceAll("/", "%2F") + ".json");
 }
+
+/** A random id the server writes in its cache folder; a host entry that reads the same id is on the server's machine. */
+export function machineIdFile(home: string, env = process.env, platform = process.platform): string {
+  return path.join(path.dirname(cacheFile("/", home, env, platform)), ".bb-machine-id");
+}

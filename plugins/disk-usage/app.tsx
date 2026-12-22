@@ -303,7 +303,7 @@ function estimate(s: State): { frac: number; left: number | null } | null {
   return { frac, left };
 }
 
-function Status({ s, rpc, act, here }: { s: State; rpc: Client; act: Act; here: string | null }) {
+function Status({ s, rpc, act, here, pickHost }: { s: State; rpc: Client; act: Act; here: string | null; pickHost: (id: string) => void }) {
   const busy = s.phase === "scanning" || s.phase === "cancelling";
   const p = s.progress;
   const [open, setOpen] = useState(false);
@@ -316,17 +316,21 @@ function Status({ s, rpc, act, here }: { s: State; rpc: Client; act: Act; here: 
   }, [open]);
   const est = estimate(s);
   const current = s.root;
-  const disks = s.disks.length ? s.disks : [{ path: "/", name: "Whole Mac", saved: true, size: 0, free: 0 }];
+  const disks = s.disks.length ? s.disks : [{ path: "/", name: s.macos ? "Whole Mac" : "Whole disk", saved: true, size: 0, free: 0 }];
   const off = busy || s.phase === "starting" || s.phase === "error";
-  const where = (r: string) => (r === "/" ? "whole Mac" : (s.disks.find((d) => d.path === r)?.name ?? tilde(r, s.home)));
+  const where = (r: string) => disks.find((d) => d.path === r)?.name.replace(/^Whole/, "whole") ?? tilde(r, s.home);
   const title = (r: string) => (r === s.home ? "Home" : (s.disks.find((d) => d.path === r)?.name ?? baseName(r)));
   const pick = (root: string) => (setOpen(false), act(() => rpc.call("open", { root })));
   const folders = (s.folders ?? []).filter((f) => f !== current);
   if (current && current !== s.home && !disks.some((d) => d.path === current) && !folders.includes(current)) folders.unshift(current);
   // Drilled into a folder: offer it as its own scope, so nobody has to type a path.
   const just = here && current && here !== current && within(here, current) ? here : null;
+  // Other machines share this menu; the one shown is checked.
+  const machines = s.machines.length > 1 ? s.machines : [];
+  const machine = s.machines.find((m) => m.id === s.host);
+  const remote = machine && !machine.local ? machine.name : null;
   const item = (root: string, label: string, sub?: string) => (
-    <button key={root} role="menuitemradio" aria-checked={current === root} onClick={() => pick(root)} title={root}>
+    <button key={root} role="menuitemradio" aria-checked={current === root} disabled={off} onClick={() => pick(root)} title={root}>
       <span className="du-mi-name">{label}</span>
       {sub && <span className="du-mi-sub">{sub}</span>}
     </button>
@@ -335,12 +339,33 @@ function Status({ s, rpc, act, here }: { s: State; rpc: Client; act: Act; here: 
     <div className={`du-status du-${s.phase}`} role="status" aria-live="polite">
       <div className="du-toprow">
         <div className="du-scopemenu" ref={menuRef}>
-          <button className="du-scopebtn" aria-haspopup="menu" aria-expanded={open} disabled={off} onClick={() => setOpen(!open)}>
-            <span>{current ? title(current) : "Choose…"}</span>
+          <button className="du-scopebtn" aria-haspopup="menu" aria-expanded={open} disabled={off && !machines.length} onClick={() => setOpen(!open)}>
+            <span>
+              {remote && <span className="du-muted">{remote} · </span>}
+              {current ? title(current) : "Choose…"}
+            </span>
             <span aria-hidden="true" className="du-caret">▾</span>
           </button>
           {open && (
             <div className="du-menu" role="menu">
+              {machines.length > 0 && (
+                <>
+                  <div className="du-mi-head">Machine</div>
+                  {machines.map((m) => (
+                    <button
+                      key={`host:${m.id}`}
+                      role="menuitemradio"
+                      aria-checked={m.id === s.host}
+                      disabled={!m.connected}
+                      onClick={() => (setOpen(false), m.id !== s.host && pickHost(m.id))}
+                    >
+                      <span className="du-mi-name">{m.name}</span>
+                      {!m.connected && <span className="du-mi-sub">offline</span>}
+                    </button>
+                  ))}
+                  <div className="du-mi-head">{machine?.name ?? "This machine"}</div>
+                </>
+              )}
               {item(s.home, "Home")}
               {disks.map((d) =>
                 d.saved || d.path === "/" || current === d.path ? (
@@ -369,7 +394,7 @@ function Status({ s, rpc, act, here }: { s: State; rpc: Client; act: Act; here: 
           )}
         </div>
         {busy ? (
-          <button className="du-iconbtn" onClick={() => act(() => rpc.call("cancel", null))} disabled={s.phase === "cancelling"} title="Stop scan">
+          <button className="du-iconbtn" onClick={() => act(() => rpc.call("cancel", {}))} disabled={s.phase === "cancelling"} title="Stop scan">
             Stop
           </button>
         ) : (
@@ -532,7 +557,7 @@ function DeleteSet({ items, s, rpc, act, show }: { items: Suggestion[]; s: State
                 <b>{fmt(total)}</b> <span className="du-muted">in {pending.length} item{pending.length === 1 ? "" : "s"}</span>
               </div>
               <div className="du-setacts">
-                <button className="link du-muted" disabled={running} onClick={() => act(() => rpc.call("clear", null))}>
+                <button className="link du-muted" disabled={running} onClick={() => act(() => rpc.call("clear", {}))}>
                   Clear list
                 </button>
                 <Confirm label="Move all to Trash" confirm={`Trash ${pending.length}?`} disabled={running} onConfirm={() => act(() => rpc.call("run", { mode: "trash" }))} />
@@ -578,7 +603,7 @@ function DeleteSet({ items, s, rpc, act, show }: { items: Suggestion[]; s: State
             ))}
           </ul>
           {!running && job && (
-            <button className="link du-muted" onClick={() => act(() => rpc.call("clear", null))}>
+            <button className="link du-muted" onClick={() => act(() => rpc.call("clear", {}))}>
               Dismiss
             </button>
           )}
@@ -608,8 +633,28 @@ function DeleteSet({ items, s, rpc, act, show }: { items: Suggestion[]; s: State
 }
 
 // ---- page -----------------------------------------------------------------
+const HOST_KEY = "disk-usage:host";
 function DiskUsage() {
-  const rpc = useRpc<typeof contract>();
+  const raw = useRpc<typeof contract>();
+  /** The machine on screen ("" = the bb server's own); remembered per browser. */
+  const [host, setHostRaw] = useState<string>(() => {
+    try {
+      return localStorage.getItem(HOST_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const setHost = (id: string) => {
+    try {
+      localStorage.setItem(HOST_KEY, id);
+    } catch {}
+    setHostRaw(id);
+  };
+  // Every call names the machine on screen (dismiss and stopRun act on ids).
+  const rpc = useMemo(
+    () => ({ ...raw, call: ((m: string, input: any) => raw.call(m as any, m === "dismiss" || m === "stopRun" ? input : { ...input, host })) as Client["call"] }) as Client,
+    [raw, host],
+  );
   const [s, setS] = useState<State | null>(null);
   const [view, setView] = useState<ViewNode | null>(null);
   const [cam, setCam] = useState<Cam>(IDENTITY);
@@ -630,7 +675,9 @@ function DiskUsage() {
    */
   const discuss = (n: ViewNode) => {
     try {
-      const pill = { provider: "folder", id: n.path, label: `${nm(n) || n.path} · ${fmt(n.size)}` };
+      const on = s && s.machines.find((m) => m.id === s.host && !m.local);
+      // Another machine's folder: the id carries the host, the label its name.
+      const pill = { provider: "folder", id: on ? `${on.id}:${n.path}` : n.path, label: `${nm(n) || n.path}${on ? ` on ${on.name}` : ""} · ${fmt(n.size)}` };
       if (chatThread) {
         composer.insert([pill, " "], { at: "end" });
         try {
@@ -662,11 +709,11 @@ function DiskUsage() {
     [rpc],
   );
   const refresh = useCallback(async () => {
-    const st = await rpc.call("state", null);
+    const st = await rpc.call("state", {});
     setS(st);
     const finished = phase.current !== null && phase.current !== st.phase && st.phase === "ready";
     phase.current = st.phase;
-    setItems(await rpc.call("suggestions", null));
+    setItems(await rpc.call("suggestions", {}));
     return { st, finished };
   }, [rpc]);
 
@@ -686,8 +733,30 @@ function DiskUsage() {
   const viewPath = useRef<string | null>(null);
   viewPath.current = view?.path ?? null;
   useEffect(() => {
-    refresh().then(({ st }) => reloadView(st.root, null));
+    let live = true;
+    refresh()
+      .then(({ st }) => {
+        if (live) reloadView(st.root, null);
+      })
+      .catch((e) => {
+        if (!live) return;
+        // A machine that can't be reached: back to the bb server's machine, saying why.
+        setMsg({ text: `Couldn't open that machine: ${String((e as Error).message ?? e)}`, err: true });
+        if (host) setHost("");
+      });
+    return () => {
+      live = false;
+    };
   }, [refresh, reloadView]);
+  /** Switch machines: clear the chart while the other machine's state loads. */
+  const pickHost = (id: string) => {
+    setView(null);
+    setS(null);
+    seen.current.clear();
+    phase.current = null;
+    setTab("folder");
+    setHost(id);
+  };
   useRealtime(
     "state",
     useCallback(() => {
@@ -791,7 +860,7 @@ function DiskUsage() {
   const stale = s.phase === "scanning" && (s.scanning === s.root || !within(s.scanning ?? "", s.root ?? "\0"));
   return (
     <div className="du">
-      <Status s={s} rpc={rpc} act={act} here={view?.path ?? null} />
+      <Status s={s} rpc={rpc} act={act} here={view?.path ?? null} pickHost={pickHost} />
       {msg && (
         <p className={`du-msg${msg.err ? " du-err" : ""}`} role="alert">
           {msg.text}
