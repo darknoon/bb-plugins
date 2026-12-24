@@ -3,7 +3,7 @@ import { mkdtempSync, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { annotate, cacheFile, checkRemovable, fmtBytes, outline } from "./model";
+import { annotate, cacheFile, checkRemovable, dfUsed, expectScan, fmtBytes, outline } from "./model";
 
 describe("checkRemovable", () => {
   const root = "/Users/a",
@@ -55,4 +55,21 @@ it("annotate copies host titles onto matching folders only", () => {
   expect(v.children![0].title).toBe("Fix login");
   expect(v.children![0].threadId).toBe("thr_a");
   expect(v.children![1].title).toBeUndefined();
+});
+
+describe("expectScan", () => {
+  const GB = 1e9;
+  it("uses the disk's used space, not a stale or partial old scan", () =>
+    expect(expectScan(227 * GB, { bytes: 40e6, files: 12, ms: 50 })).toEqual({ source: "disk", bytes: 227 * GB, files: null, ms: null }));
+  it("measures a disk that was never scanned", () => expect(expectScan(227 * GB, null)?.bytes).toBe(227 * GB));
+  it("borrows a recent scan's pace, scaled to today's size", () =>
+    expect(expectScan(220 * GB, { bytes: 200 * GB, files: 1000, ms: 20_000 })).toEqual({ source: "disk", bytes: 220 * GB, files: 1100, ms: 22_000 }));
+  it("falls back to the last scan for a plain folder", () => {
+    expect(expectScan(null, { bytes: 5, files: 1, ms: 2 })?.source).toBe("history");
+    expect(expectScan(null, undefined)).toBeNull();
+  });
+  it("reads df output with spaces in the mount path", () =>
+    expect(
+      dfUsed("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk7s1 1953309744 221783700 1731233236 12% /Volumes/Work Storage\n"),
+    ).toBe(221783700 * 1024));
 });

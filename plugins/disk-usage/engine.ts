@@ -2,12 +2,12 @@
 // the saved scans. The server runs one for its own machine; the host entry
 // (host.ts) runs one on every other machine bb is connected to.
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, statSync, statfsSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readdirSync, statSync, statfsSync } from "node:fs";
 import { rm, lstat } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { cacheFile, checkRemovable, fmtBytes, type ViewNode } from "./model";
+import { cacheFile, checkRemovable, dfUsed, expectScan, fmtBytes, type ViewNode } from "./model";
 
 export const progressSchema = z.object({
   files: z.number(),
@@ -19,7 +19,7 @@ export const progressSchema = z.object({
 });
 /** What a running scan is expected to total, for a progress bar and time left. */
 export const expectSchema = z.object({
-  /** "history": the last finished scan of this folder; "disk": the volume's used space. */
+  /** "disk": the volume's used space right now; "history": the last finished scan of this folder. */
   source: z.enum(["history", "disk"]),
   bytes: z.number(),
   files: z.number().nullable(),
@@ -38,6 +38,8 @@ export const machineStateSchema = z.object({
   last: progressSchema.extend({ root: z.string(), at: z.number(), cancelled: z.boolean() }).nullable(),
   error: z.string().nullable(),
   home: z.string(),
+  /** Whether the home folder has a saved scan. */
+  homeSaved: z.boolean(),
   /** Privacy-guarded folders are skipped automatically only on macOS hosts. */
   macos: z.boolean(),
   allowed: z.array(z.string()),
@@ -70,6 +72,7 @@ export function createEngine({ binary, home, settings, log, onChange }: EngineOp
     last: settings.get("last", null),
     error: null,
     home,
+    homeSaved: false,
     macos: process.platform === "darwin",
     allowed: settings.get("allowed", [] as string[]),
     disks: [],
@@ -89,7 +92,16 @@ export function createEngine({ binary, home, settings, log, onChange }: EngineOp
       .filter((r) => r.startsWith("/") && !skip.includes(r))
       .sort();
   }
-  /** "/" and each real volume under /Volumes (skips the "Macintosh HD" link to /). */
+  /** Installer images and Recovery: nothing on them can be removed. */
+  function readOnly(p: string): boolean {
+    try {
+      accessSync(p, constants.W_OK);
+      return false;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "EROFS";
+    }
+  }
+  /** "/" and each writable volume under /Volumes (skips the "Macintosh HD" link to /). */
   function listDisks(): MachineState["disks"] {
     const out: MachineState["disks"] = [];
     const add = (p: string, name: string) => {
@@ -109,7 +121,7 @@ export function createEngine({ binary, home, settings, log, onChange }: EngineOp
         const p = `/Volumes/${n}`;
         try {
           const st = lstatSync(p);
-          if (st.isDirectory() && st.dev !== volDev) add(p, n);
+          if (st.isDirectory() && st.dev !== volDev && !readOnly(p)) add(p, n);
         } catch {}
       }
     }
@@ -267,29 +279,43 @@ export function createEngine({ binary, home, settings, log, onChange }: EngineOp
     if (state.last && !state.last.cancelled && !h[state.last.root]) h[state.last.root] = { bytes: state.last.bytes, files: state.last.files, ms: state.last.ms };
     return h;
   };
-  function expectFor(root: string): Expect | null {
-    const h = history()[root];
-    if (h) return { source: "history", bytes: h.bytes, files: h.files, ms: h.ms };
-    // A whole-volume scan: the volume's used space (APFS reports the container).
+  /** Used bytes when `root` is a whole disk, else null. */
+  async function diskUsed(root: string): Promise<number | null> {
     try {
-      const st = statSync(root);
-      const parent = statSync(path.dirname(root));
-      if (root === "/" || st.dev !== parent.dev) {
-        const fs = statfsSync(root);
-        return { source: "disk", bytes: (fs.blocks - fs.bfree) * fs.bsize, files: null, ms: null };
+      const mac = process.platform === "darwin";
+      if (root !== "/") {
+        // On macOS every top-level folder can sit on another device than "/" (firmlinks).
+        if (mac && path.dirname(root) !== "/Volumes") return null;
+        if (statSync(root).dev === statSync(path.dirname(root)).dev) return null;
+        // statfs reports the whole APFS container; df knows this volume's own share.
+        if (mac) {
+          const out = await new Promise<string>((res) => execFile("/bin/df", ["-kP", root], { timeout: 3000 }, (_e, o) => res(String(o))));
+          const used = dfUsed(out);
+          if (used !== null) return used;
+        }
       }
-    } catch {}
-    return null;
+      const fs = statfsSync(root);
+      return (fs.blocks - fs.bfree) * fs.bsize;
+    } catch {
+      return null;
+    }
   }
 
   async function startScan(root: string, graft = false, by = "panel") {
     const r = norm(root);
     log.info(`${graft ? "Scan anyway" : "Scan"} of ${r} started from ${by}`);
-    await call({ cmd: "scan", root: r, home, allow: state.allowed, graft });
-    state.phase = "scanning";
-    state.scanning = r;
-    state.expect = graft ? null : expectFor(r);
+    // Claim the state first: a tiny scan can finish before the call below returns.
+    const before = { phase: state.phase, scanning: state.scanning, expect: state.expect, progress: state.progress };
+    Object.assign(state, { phase: "scanning", scanning: r, expect: null, progress: null });
     onChange();
+    try {
+      if (!graft) state.expect = expectScan(await diskUsed(r), history()[r]);
+      await call({ cmd: "scan", root: r, home, allow: state.allowed, graft });
+    } catch (e) {
+      Object.assign(state, before);
+      onChange();
+      throw e;
+    }
     return r;
   }
 
@@ -312,6 +338,7 @@ export function createEngine({ binary, home, settings, log, onChange }: EngineOp
     async getState(): Promise<MachineState> {
       await ready;
       await syncFromCache();
+      state.homeSaved = existsSync(cacheFile(home, home));
       state.disks = listDisks();
       state.folders = listFolders([home, ...state.disks.map((d) => d.path)]);
       return state;
@@ -341,6 +368,7 @@ export function createEngine({ binary, home, settings, log, onChange }: EngineOp
       onChange();
     },
     async allow(p: string) {
+      if (state.phase === "scanning" || state.phase === "cancelling") throw Error("A scan is running");
       if (!state.allowed.includes(p)) state.allowed = [...state.allowed, p];
       settings.set("allowed", state.allowed);
       // Scan just that folder and graft it into the current tree.

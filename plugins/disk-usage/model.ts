@@ -81,3 +81,29 @@ export function cacheFile(root: string, home: string, env = process.env, platfor
 export function machineIdFile(home: string, env = process.env, platform = process.platform): string {
   return path.join(path.dirname(cacheFile("/", home, env, platform)), ".bb-machine-id");
 }
+
+export type Expect = {
+  /** "disk": the volume's used space right now; "history": the last finished scan of this folder. */
+  source: "history" | "disk";
+  bytes: number;
+  files: number | null;
+  ms: number | null;
+};
+/**
+ * What a scan should total. A whole disk is measured, never remembered: its used
+ * space is known now, while the last scan may be old. The last scan only lends its
+ * file count and speed (for time left), scaled, and only when it is close to today's size.
+ */
+export function expectScan(diskUsed: number | null, last: { bytes: number; files: number; ms: number } | null | undefined): Expect | null {
+  if (diskUsed !== null && diskUsed > 0) {
+    const k = last && last.bytes > 0 ? diskUsed / last.bytes : 0;
+    const close = k > 0.67 && k < 1.5;
+    return { source: "disk", bytes: diskUsed, files: close ? Math.round(last!.files * k) : null, ms: close ? Math.round(last!.ms * k) : null };
+  }
+  return last && last.bytes > 0 ? { source: "history", bytes: last.bytes, files: last.files, ms: last.ms } : null;
+}
+/** Used KB column of `df -kP`, in bytes. */
+export function dfUsed(out: string): number | null {
+  const m = out.split("\n")[1]?.match(/\s\d+\s+(\d+)\s+-?\d+\s+\d+%/);
+  return m ? Number(m[1]) * 1024 : null;
+}

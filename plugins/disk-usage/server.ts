@@ -12,7 +12,7 @@ import { hostContract, hostSignals } from "./host-contract";
 
 export type { Expect, Progress } from "./engine";
 
-const machineSchema = z.object({ id: z.string(), name: z.string(), local: z.boolean(), connected: z.boolean() });
+const machineSchema = z.object({ id: z.string(), name: z.string(), local: z.boolean(), connected: z.boolean(), laptop: z.boolean() });
 const stateSchema = machineStateSchema.extend({
   /** The machine this state describes. */
   host: z.string(),
@@ -231,7 +231,7 @@ export default function diskUsage(bb: BbPluginApi) {
   let machinesCache: Machine[] = [];
   async function machines(): Promise<Machine[]> {
     if (Date.now() - machinesAt < 30_000) return machinesCache;
-    let hosts: { id: string; name: string; status: string }[] = [];
+    let hosts: { id: string; name: string; status: string; kind?: string }[] = [];
     try {
       hosts = (await bb.sdk.hosts.list()) as typeof hosts;
     } catch (e) {
@@ -246,9 +246,9 @@ export default function diskUsage(bb: BbPluginApi) {
           .call("ident", null, { hostId: h.id, timeoutMs: 5000 })
           .then((i) => i.token === token && (known.set(h.id, "local"), true))
           .catch(() => false);
-      out.push({ id: isLocal ? LOCAL : h.id, name: h.name, local: isLocal, connected });
+      out.push({ id: isLocal ? LOCAL : h.id, name: h.name, local: isLocal, connected, laptop: h.kind === "laptop" });
     }
-    if (!out.some((m) => m.local)) out.unshift({ id: LOCAL, name: os.hostname().replace(/\.local$/, ""), local: true, connected: true });
+    if (!out.some((m) => m.local)) out.unshift({ id: LOCAL, name: os.hostname().replace(/\.local$/, ""), local: true, connected: true, laptop: false });
     out.sort((a, b) => Number(b.local) - Number(a.local));
     machinesCache = out;
     machinesAt = Date.now();
