@@ -4,6 +4,7 @@ import { z } from "zod"
 import { registerDocSessionRpc, type DocSessionHandlers } from "./src/doc-session/server"
 import { docSourceSchema } from "./src/doc-session/rpc"
 import { attachedFileName, uniqueName } from "./src/attach-name"
+import { createCardMentions, registerCardMentionProvider, type SaveCardsInput } from "./src/card-mention/server"
 
 /** Attach uploads travel base64 over plugin RPC; keep them reasonable. */
 const MAX_ATTACH_BYTES = 25 * 1024 * 1024
@@ -49,6 +50,17 @@ const canvasMethods = {
       })
       .strict(),
     output: z.object({ file: z.string() }).strict(),
+  },
+  /** Store selected cards for an "Add to chat" pill; returns the pill's mention id and label. */
+  saveCardMention: {
+    input: z
+      .object({
+        path: z.string().min(1).max(4096),
+        source: docSourceSchema,
+        nodes: z.array(z.object({ id: z.string() }).passthrough()).min(1).max(500),
+      })
+      .strict(),
+    output: z.object({ id: z.string(), label: z.string() }),
   },
 } as const
 
@@ -98,10 +110,17 @@ export default function plugin(bb: BbPluginApi): void {
   // One contract per plugin: doc-session's read/write methods plus our assetRoot.
   registerDocSessionRpc(bb, {
     contract: canvasMethods,
-    handlers: session => ({
-      assetRoot: (input: z.infer<typeof canvasMethods.assetRoot.input>) => assetRoot(bb, input),
-      attachFile: (input: z.infer<typeof canvasMethods.attachFile.input>) => attachFile(bb, session, input),
-    }),
+    handlers: session => {
+      // "Add to chat" pills for selected cards resolve through this provider.
+      const cards = createCardMentions(bb, session)
+      registerCardMentionProvider(bb, cards)
+      return {
+        assetRoot: (input: z.infer<typeof canvasMethods.assetRoot.input>) => assetRoot(bb, input),
+        attachFile: (input: z.infer<typeof canvasMethods.attachFile.input>) => attachFile(bb, session, input),
+        saveCardMention: (input: z.infer<typeof canvasMethods.saveCardMention.input>) =>
+          cards.save(input as unknown as SaveCardsInput),
+      }
+    },
   })
 }
 

@@ -12,6 +12,7 @@ import { ACCENT_COLORS } from "./canvas/colors"
 import { clipCenter, clipSelection, cloneClip, readClip, writeClip, type CanvasClip } from "./canvas/clipboard"
 import { computeBounds, newId, nodesInGroup, type CanvasNode } from "./canvas/types"
 import { useCanvasViewport, type CanvasRect, type ViewportState } from "./canvas/useCanvasViewport"
+import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app"
 import { CardLinkProvider, isWebUrl } from "./canvas/card-links"
 import { AttachMenu, ICON_BUTTON, StickyNoteIcon, ZoomControls, normalizeUrl } from "./CanvasChrome"
 
@@ -98,11 +99,13 @@ export interface CanvasEditorProps {
    * Without it, Attach only offers links.
    */
   onAttachFile?: (file: File) => Promise<string>
+  /** Mention the selected cards in the chat composer. Without it, no "Add to chat" button. */
+  onAddToChat?: (nodes: CanvasNode[]) => void
   /** Called after external changes so cached asset lookups can be refreshed. */
   onExternalApplied?: () => void
 }
 
-export function CanvasEditor({ session, onOpenFile, onOpenUrl, onAttachFile, onExternalApplied }: CanvasEditorProps) {
+export function CanvasEditor({ session, onOpenFile, onOpenUrl, onAttachFile, onAddToChat, onExternalApplied }: CanvasEditorProps) {
   const sessionRef = useRef(session)
   sessionRef.current = session
   const [canvasDoc] = useState(() => new CanvasDocument({ setText: t => sessionRef.current.setText(t) }))
@@ -828,6 +831,16 @@ export function CanvasEditor({ session, onOpenFile, onOpenUrl, onAttachFile, onE
               />
             ))}
             <span className="jc-sep" />
+            {onAddToChat && (
+              <button
+                title="Mention these cards in the chat"
+                className="jc-add-to-chat"
+                onClick={() => onAddToChat(clipSelection(canvasDoc.canvas, selectedIdsRef.current).nodes)}
+              >
+                <Icon name="MessageSquarePlus" className="size-3.5 text-muted-foreground" aria-hidden />
+                Add to chat
+              </button>
+            )}
             <button title="Delete (Backspace)" onClick={deleteSelected}>
               Delete
             </button>

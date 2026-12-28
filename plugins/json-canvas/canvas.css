@@ -322,3 +322,24 @@
 .jc-space-pan iframe {
   pointer-events: none;
 }
+
+/* "Add to chat" in the selection toolbar: icon + label, like bb's selection menu. */
+.jc-toolbar .jc-add-to-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.jc-toolbar .jc-add-to-chat:hover {
+  background: var(--state-hover, var(--accent));
+}

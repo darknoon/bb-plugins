@@ -537,6 +537,17 @@ describe("CanvasEditor", () => {
     input.remove()
   })
 
+  it("Add to chat hands the selected cards to onAddToChat", () => {
+    const added: string[][] = []
+    const { node, container } = setup(undefined, { onAddToChat: nodes => added.push(nodes.map(n => n.id)) })
+    expect(container.querySelector(".jc-add-to-chat")).toBeNull()
+    drag(node("tabs"), 0, 0)
+    act(() => {
+      fireEvent.click(container.querySelector(".jc-add-to-chat")!)
+    })
+    expect(added).toEqual([["tabs"]])
+  })
+
   it("pasted plain text becomes a text card", async () => {
     const { disk, container } = setup()
     const clipboardData = clipboard()

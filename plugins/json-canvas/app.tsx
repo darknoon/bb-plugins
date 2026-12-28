@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { definePluginApp, useBbNavigate, useRpc, type PluginFileOpenerProps } from "@get-bb/plugin-sdk/app"
+import { definePluginApp, useBbNavigate, useComposer, useComposers, useRpc, type PluginFileOpenerProps } from "@get-bb/plugin-sdk/app"
 import { useDocSession } from "./src/doc-session/react"
 import type { canvasContract } from "./server"
 import { CanvasEditor } from "./src/CanvasEditor"
 import { AssetProvider, AssetResolver, type AssetRoot } from "./src/assets"
 import { mergeCanvas } from "./src/merge"
 import type { DocSource } from "./src/doc-session"
+import type { CanvasNode } from "./src/canvas/types"
+import { CARD_MENTION_PROVIDER_ID } from "./src/card-mention/format"
 import "./canvas.css"
 
 /** Autosave quickly: drags should hit disk well within a second. */
@@ -79,6 +81,27 @@ function CanvasFileOpener({ path, source }: PluginFileOpenerProps) {
     [rpc, path, source],
   )
 
+  // "Add to chat" for selected cards, like the Markdown editor's selection pill. A thread's
+  // draft persists, so a panel can always append to it; elsewhere only while that composer shows.
+  const composer = useComposer()
+  const composerOnScreen = useComposers().some(c => c.key === composer.key)
+  const canAddToChat = composer.scope.kind === "thread" || composerOnScreen
+  const onAddToChat = useCallback(
+    (nodes: CanvasNode[]) => {
+      void rpc
+        .call("saveCardMention", { path, source: source as DocSource, nodes })
+        .then(({ id, label }) => {
+          const mention = { provider: CARD_MENTION_PROVIDER_ID, id, label }
+          const current = composer.text
+          const lead = current.length > 0 && !/\s$/.test(current) ? [" "] : []
+          composer.insert([...lead, mention, " "], { at: "end" })
+          composer.focus()
+        })
+        .catch(error => console.error("[json-canvas] Add to chat failed", error))
+    },
+    [composer, path, rpc, source],
+  )
+
   const onOpenFile = useCallback(
     async (file: string) => {
       const asset = await resolver.resolve(file)
@@ -101,6 +124,7 @@ function CanvasFileOpener({ path, source }: PluginFileOpenerProps) {
       <CanvasEditor
         session={session}
         onOpenFile={file => void onOpenFile(file)}
+        onAddToChat={canAddToChat ? onAddToChat : undefined}
         onOpenUrl={url => void navigate.openUrl(url)}
         onAttachFile={onAttachFile}
         onExternalApplied={() => resolver.onExternalChange()}
