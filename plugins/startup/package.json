@@ -2,6 +2,10 @@
   "name": "bb-plugin-startup",
   "version": "0.1.0",
   "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test launch.test.ts"
+  },
   "engines": {
     "bb": ">=0.39",
     "bbPluginSdk": ">=0.4.8"

@@ -1,30 +1,42 @@
 import { execFile, spawn } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { access, chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
-import { hostContract, type StartupStatus } from "./contract.js";
+import { hostContract, type DaemonPlan, type StartupStatus } from "./contract.js";
+import {
+  DAEMON_LABEL,
+  DAEMON_PLIST_PATH,
+  DAEMON_RISKS,
+  DEFAULT_PIN,
+  LABEL,
+  MARKER,
+  PORT,
+  bbPaths,
+  daemonInstallCommands,
+  launchAgentPlist,
+  launchDaemonPlist,
+  launcherShell,
+  parseVersionPin,
+  planLaunch,
+  releaseGuardShell,
+  runtimeShell,
+  shellQuote,
+  wrapperScript,
+  type InstalledRevision,
+  type LaunchPlan,
+  type VersionPin,
+} from "./launch.js";
 
 const execFileAsync = promisify(execFile);
-const LABEL = "app.getbb.startup";
-const PORT = 38886;
-const MARKER = "BBStartupPluginManaged";
-const SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 const HANDOFF_WAIT_SECONDS = 30;
+const TAILSCALE_CANDIDATES = ["/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
 
 function uid(): number {
   if (!process.getuid) throw new Error("A POSIX user id is required");
   return process.getuid();
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
-}
-
-function xmlEscape(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 }
 
 async function executable(candidates: string[]): Promise<string | null> {
@@ -54,28 +66,16 @@ async function requireRuntimeNpx(): Promise<string> {
 }
 
 function paths() {
-  const home = os.homedir();
-  const startupDir = path.join(home, ".bb", "startup");
-  return {
-    home,
-    startupDir,
-    script: path.join(startupDir, "start-bb.sh"),
-    handoffScript: path.join(startupDir, "handoff.sh"),
-    handoffLog: path.join(home, ".bb", "logs", "startup.handoff.log"),
-    keychainStatus: path.join(startupDir, "keychain-status"),
-    plist: path.join(home, "Library", "LaunchAgents", `${LABEL}.plist`),
-    stdout: path.join(home, ".bb", "logs", "startup.stdout.log"),
-    stderr: path.join(home, ".bb", "logs", "startup.stderr.log"),
-  };
+  return bbPaths(os.homedir());
 }
 
 async function run(file: string, args: string[], timeout = 10_000) {
   return execFileAsync(file, args, { timeout, maxBuffer: 1024 * 1024 });
 }
 
-async function launchctlState(): Promise<{ loaded: boolean; pid: number | null }> {
+async function launchctlState(target = `gui/${uid()}/${LABEL}`): Promise<{ loaded: boolean; pid: number | null }> {
   try {
-    const { stdout } = await run("/bin/launchctl", ["print", `gui/${uid()}/${LABEL}`]);
+    const { stdout } = await run("/bin/launchctl", ["print", target]);
     const pidMatch = stdout.match(/^\s*pid = (\d+)$/m);
     return { loaded: true, pid: pidMatch ? Number(pidMatch[1]) : null };
   } catch {
@@ -83,11 +83,12 @@ async function launchctlState(): Promise<{ loaded: boolean; pid: number | null }
   }
 }
 
-async function runtimeIsManaged(agentPid: number | null): Promise<boolean> {
-  if (!agentPid) return false;
+async function runtimeIsManaged(supervisorPids: Array<number | null>): Promise<boolean> {
+  const wanted = new Set(supervisorPids.filter((pid): pid is number => pid !== null));
+  if (wanted.size === 0) return false;
   let pid = process.pid;
   for (let depth = 0; depth < 24 && pid > 1; depth += 1) {
-    if (pid === agentPid) return true;
+    if (wanted.has(pid)) return true;
     try {
       const { stdout } = await run("/bin/ps", ["-o", "ppid=", "-p", String(pid)]);
       const parent = Number(stdout.trim());
@@ -110,8 +111,43 @@ async function readManaged(plist: string): Promise<{ exists: boolean; managed: b
   }
 }
 
+async function readPin(): Promise<VersionPin> {
+  try {
+    const config = JSON.parse(await readFile(paths().config, "utf8")) as { bbVersion?: unknown };
+    return typeof config.bbVersion === "string" ? parseVersionPin(config.bbVersion) : DEFAULT_PIN;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return DEFAULT_PIN;
+    throw error;
+  }
+}
+
+async function readInstalledRevision(): Promise<InstalledRevision> {
+  try {
+    const state = JSON.parse(await readFile(paths().appUpdateState, "utf8")) as {
+      current?: { packageRoot?: unknown; version?: unknown; nodeAbi?: unknown } | null;
+    };
+    const current = state.current;
+    if (!current || typeof current.packageRoot !== "string" || typeof current.version !== "string") return null;
+    return { packageRoot: current.packageRoot, version: current.version, nodeAbi: typeof current.nodeAbi === "string" ? current.nodeAbi : null };
+  } catch {
+    return null;
+  }
+}
+
+async function launchPlan(pin: VersionPin): Promise<LaunchPlan> {
+  return planLaunch({
+    pin,
+    paths: paths(),
+    installed: await readInstalledRevision(),
+    nodeAbi: process.versions.modules,
+    nodePath: process.execPath,
+    npxPath: runtimeNpxPath(),
+    hasLauncher: (root) => existsSync(path.join(root, "dist", "bb-app.js")),
+  });
+}
+
 async function tailscaleStatus() {
-  const binary = await executable(["/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]);
+  const binary = await executable(TAILSCALE_CANDIDATES);
   if (!binary) return { available: false, configured: false, detail: "tailscale CLI not found" };
   try {
     const { stdout, stderr } = await run(binary, ["serve", "status"], 15_000);
@@ -130,34 +166,54 @@ async function keychainStatus(file: string) {
     if (result === "accessible") return { credentialPresent: true, accessible: true, detail: null };
     if (result === "absent") return { credentialPresent: false, accessible: null, detail: "Claude Code credential was not found" };
     if (result.startsWith("inaccessible:")) {
-      return { credentialPresent: true, accessible: false, detail: `LaunchAgent keychain probe exited ${result.slice("inaccessible:".length)}` };
+      return { credentialPresent: true, accessible: false, detail: `Startup keychain probe exited ${result.slice("inaccessible:".length)}` };
     }
-    return { credentialPresent: false, accessible: null, detail: "LaunchAgent keychain probe has not completed" };
+    return { credentialPresent: false, accessible: null, detail: "Startup keychain probe has not completed" };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return { credentialPresent: false, accessible: null, detail: "LaunchAgent keychain probe has not run" };
+      return { credentialPresent: false, accessible: null, detail: "Startup keychain probe has not run" };
     }
     throw error;
   }
 }
 
+async function daemonStatus() {
+  const p = paths();
+  const installed = await readManaged(DAEMON_PLIST_PATH);
+  const staged = await readManaged(p.stagedDaemonPlist);
+  const state = await launchctlState(`system/${DAEMON_LABEL}`);
+  return {
+    plistPath: DAEMON_PLIST_PATH,
+    stagedPlistPath: staged.managed ? p.stagedDaemonPlist : null,
+    installed: installed.exists && installed.managed,
+    loaded: state.loaded,
+    pid: state.pid,
+  };
+}
+
 async function status(detail: string | null = null): Promise<StartupStatus> {
   const p = paths();
   const files = await readManaged(p.plist);
-  const launchctl = process.platform === "darwin" ? await launchctlState() : { loaded: false, pid: null };
-  const npx = await executable([runtimeNpxPath()]);
+  const darwin = process.platform === "darwin";
+  const launchctl = darwin ? await launchctlState() : { loaded: false, pid: null };
+  const { pid: daemonPid, ...daemon } = darwin
+    ? await daemonStatus()
+    : { plistPath: DAEMON_PLIST_PATH, stagedPlistPath: null, installed: false, loaded: false, pid: null };
+  const plan = await launchPlan(await readPin());
   return {
-    supported: process.platform === "darwin",
+    supported: darwin,
     platform: process.platform,
     enabled: files.exists && files.managed,
     loaded: launchctl.loaded,
     managed: files.managed,
-    runtimeManaged: await runtimeIsManaged(launchctl.pid),
-    launchAgentPath: process.platform === "darwin" ? p.plist : null,
-    command: npx ? `${npx} --yes bb-app@latest start` : null,
+    runtimeManaged: await runtimeIsManaged([launchctl.pid, daemonPid]),
+    launchAgentPath: darwin ? p.plist : null,
+    command: plan.command,
+    bbVersion: { pin: plan.pin, version: plan.version, packageRoot: plan.packageRoot, fallback: plan.fallback },
+    daemon,
     keychain: await keychainStatus(p.keychainStatus),
     tailscale: await tailscaleStatus(),
-    detail: process.platform === "darwin" ? detail : "Automatic startup currently supports macOS LaunchAgents only.",
+    detail: darwin ? detail : "Automatic startup currently supports macOS launchd only.",
   };
 }
 
@@ -188,110 +244,21 @@ async function probeKeychain(file: string): Promise<void> {
   await atomicWrite(file, accessible === 0 ? "accessible\n" : `inaccessible:${accessible ?? "spawn"}\n`, 0o600);
 }
 
-function releaseGuardShell(runtimeFile: string): string {
-  return `bb_is_running() {
-  if /usr/sbin/lsof -nP -iTCP:${PORT} -sTCP:LISTEN >/dev/null 2>&1; then
-    return 0
-  fi
-  if [[ -f ${shellQuote(runtimeFile)} ]]; then
-    runtime_pid=$(/usr/bin/plutil -extract pid raw -o - ${shellQuote(runtimeFile)} 2>/dev/null || true)
-    if [[ "$runtime_pid" =~ '^[0-9]+$' ]] && /bin/kill -0 "$runtime_pid" >/dev/null 2>&1; then
-      return 0
-    fi
-  fi
-  return 1
-}
-`;
-}
-
-function wrapperScript(npx: string, tailscale: string | null): string {
+// Writes ~/.bb/startup/start-bb.sh, shared by the LaunchAgent and the LaunchDaemon.
+async function writeStartScript(pin: VersionPin): Promise<void> {
   const p = paths();
-  const username = os.userInfo().username;
-  const tailscaleCommand = tailscale ? `${shellQuote(tailscale)} serve --bg ${PORT} || true` : `echo "tailscale CLI not found; skipping Serve reconciliation" >&2`;
-  return `#!/bin/zsh
-set -u
-umask 077
-
-# Managed by the bb Startup plugin. Never writes credential contents.
-npx_path=${shellQuote(npx)}
-if [[ ! -x "$npx_path" ]]; then
-  npx_path=$(/bin/zsh -lic 'command -v npx' 2>/dev/null | /usr/bin/tail -n 1)
-fi
-if [[ -z "$npx_path" || ! -x "$npx_path" ]]; then
-  echo "the configured npx is unavailable and the login shell could not find a replacement" >&2
-  exit 127
-fi
-export PATH="\${npx_path:h}:${SYSTEM_PATH}"
-
-${releaseGuardShell(path.join(p.home, ".bb", "bb-app-runtime.json"))}
-waited_seconds=0
-while bb_is_running; do
-  if (( waited_seconds % 30 == 0 )); then
-    echo "waiting for port ${PORT} and the previous bb runtime to be released"
-  fi
-  /bin/sleep 1
-  (( waited_seconds += 1 ))
-done
-
-if /usr/bin/security find-generic-password -s 'Claude Code-credentials' -a ${shellQuote(username)} >/dev/null 2>&1; then
-  if /usr/bin/security find-generic-password -w -s 'Claude Code-credentials' -a ${shellQuote(username)} >/dev/null 2>&1; then
-    echo accessible > ${shellQuote(p.keychainStatus)}
-  else
-    probe_exit=$?
-    echo "inaccessible:$probe_exit" > ${shellQuote(p.keychainStatus)}
-  fi
-else
-  echo absent > ${shellQuote(p.keychainStatus)}
-fi
-/bin/chmod 600 ${shellQuote(p.keychainStatus)}
-
-# Let the previous launcher remove its runtime record before claiming it.
-/bin/sleep 3
-${tailscaleCommand}
-exec "$npx_path" --yes bb-app@latest start
-`;
-}
-
-function launchAgentPlist(p: ReturnType<typeof paths>, nodeDirectory: string): string {
-  const environmentPath = xmlEscape(`${nodeDirectory}:${SYSTEM_PATH}`);
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${LABEL}</string>
-  <key>${MARKER}</key>
-  <true/>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${xmlEscape(p.script)}</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>ThrottleInterval</key>
-  <integer>30</integer>
-  <key>ExitTimeOut</key>
-  <integer>30</integer>
-  <key>ProcessType</key>
-  <string>Interactive</string>
-  <key>WorkingDirectory</key>
-  <string>${xmlEscape(p.home)}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>HOME</key>
-    <string>${xmlEscape(p.home)}</string>
-    <key>PATH</key>
-    <string>${environmentPath}</string>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>${xmlEscape(p.stdout)}</string>
-  <key>StandardErrorPath</key>
-  <string>${xmlEscape(p.stderr)}</string>
-</dict>
-</plist>
-`;
+  const npx = await requireRuntimeNpx();
+  const tailscale = await executable(TAILSCALE_CANDIDATES);
+  await mkdir(p.startupDir, { recursive: true, mode: 0o700 });
+  await mkdir(path.dirname(p.stdout), { recursive: true, mode: 0o700 });
+  await atomicWrite(p.script, wrapperScript({
+    paths: p,
+    pin,
+    nodePath: process.execPath,
+    npxPath: npx,
+    tailscale,
+    username: os.userInfo().username,
+  }), 0o700);
 }
 
 async function enable(): Promise<StartupStatus> {
@@ -299,14 +266,14 @@ async function enable(): Promise<StartupStatus> {
   const p = paths();
   const existing = await readManaged(p.plist);
   if (existing.exists && !existing.managed) throw new Error(`Refusing to overwrite unmanaged LaunchAgent: ${p.plist}`);
-  const npx = await requireRuntimeNpx();
-  const tailscale = await executable(["/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]);
-  await mkdir(p.startupDir, { recursive: true, mode: 0o700 });
+  if ((await readManaged(DAEMON_PLIST_PATH)).exists) {
+    throw new Error(`A LaunchDaemon is installed at ${DAEMON_PLIST_PATH}. Remove it before enabling the LaunchAgent, or two supervisors will compete for port ${PORT}.`);
+  }
+  const tailscale = await executable(TAILSCALE_CANDIDATES);
   await mkdir(path.dirname(p.plist), { recursive: true, mode: 0o700 });
-  await mkdir(path.dirname(p.stdout), { recursive: true, mode: 0o700 });
   await rm(p.handoffScript, { force: true });
   await probeKeychain(p.keychainStatus);
-  await atomicWrite(p.script, wrapperScript(npx, tailscale), 0o700);
+  await writeStartScript(await readPin());
   await atomicWrite(p.plist, launchAgentPlist(p, path.dirname(process.execPath)), 0o600);
   await run("/usr/bin/plutil", ["-lint", p.plist]);
   await run("/bin/launchctl", ["enable", `gui/${uid()}/${LABEL}`]);
@@ -332,13 +299,58 @@ async function disable(): Promise<StartupStatus> {
   await rm(p.plist, { force: true });
   await rm(p.handoffScript, { force: true });
   const current = await launchctlState();
-  if (!current.loaded) {
+  const daemon = await daemonStatus();
+  // The LaunchDaemon runs the same start script, so keep it while a daemon is staged or installed.
+  const daemonNeedsScript = daemon.installed || daemon.stagedPlistPath !== null;
+  if (!current.loaded && !daemonNeedsScript) {
     await rm(p.script, { force: true });
     await rm(p.keychainStatus, { force: true });
   }
   return status(current.loaded
     ? "Startup is disabled for future logins. The current bb remains managed until this login session ends."
-    : "Startup is disabled and managed files were removed.");
+    : daemonNeedsScript
+      ? "The LaunchAgent is disabled. start-bb.sh was kept because the LaunchDaemon uses it."
+      : "Startup is disabled and managed files were removed.");
+}
+
+async function setPin(value: string): Promise<StartupStatus> {
+  const pin = parseVersionPin(value);
+  const p = paths();
+  await mkdir(p.startupDir, { recursive: true, mode: 0o700 });
+  await atomicWrite(p.config, `${JSON.stringify({ bbVersion: pin }, null, 2)}\n`, 0o600);
+  const scriptExists = existsSync(p.script);
+  if (process.platform === "darwin" && scriptExists) await writeStartScript(pin);
+  const plan = await launchPlan(pin);
+  const where = plan.fallback ? `npx fallback (${plan.fallback})` : plan.version ? `bb-app ${plan.version}` : "bb-app@latest via npx";
+  return status(scriptExists
+    ? `bb version pin set to ${pin}; the next managed start runs ${where}. The running bb is unchanged.`
+    : `bb version pin set to ${pin}. It takes effect when startup is enabled.`);
+}
+
+async function stageDaemon(): Promise<DaemonPlan> {
+  if (process.platform !== "darwin") throw new Error("The LaunchDaemon option is supported only on macOS.");
+  const p = paths();
+  const username = os.userInfo().username;
+  const { stdout: group } = await run("/usr/bin/id", ["-gn", username]);
+  await writeStartScript(await readPin());
+  await probeKeychain(p.keychainStatus);
+  // Create the log files as this user so launchd does not create them root-owned.
+  for (const log of [p.daemonStdout, p.daemonStderr]) await writeFile(log, "", { flag: "a", mode: 0o600 });
+  await atomicWrite(p.stagedDaemonPlist, launchDaemonPlist(p, {
+    nodeDirectory: path.dirname(process.execPath),
+    username,
+    group: group.trim() || "staff",
+  }), 0o644);
+  await run("/usr/bin/plutil", ["-lint", p.stagedDaemonPlist]);
+  const commands = daemonInstallCommands(p, uid());
+  return {
+    status: await status("LaunchDaemon plist staged. Nothing was installed; a human must run the sudo commands."),
+    stagedPlistPath: p.stagedDaemonPlist,
+    plistPath: DAEMON_PLIST_PATH,
+    commands: commands.install,
+    revertCommands: commands.revert,
+    risks: DAEMON_RISKS,
+  };
 }
 
 async function scheduleHandoff(delaySeconds: number) {
@@ -346,6 +358,7 @@ async function scheduleHandoff(delaySeconds: number) {
   const p = paths();
   const current = await status();
   if (!current.enabled) throw new Error("Startup is not enabled; run `bb startup enable --no-handoff` first.");
+  if (current.daemon.installed) throw new Error(`A LaunchDaemon is installed at ${DAEMON_PLIST_PATH}; restart it with launchd instead of the LaunchAgent handoff.`);
   if (current.keychain.credentialPresent && current.keychain.accessible !== true) {
     throw new Error(`Refusing handoff because the LaunchAgent cannot read the existing Claude credential (${current.keychain.detail ?? "unknown error"}).`);
   }
@@ -353,18 +366,20 @@ async function scheduleHandoff(delaySeconds: number) {
   const bootstrap = current.loaded
     ? ""
     : `/bin/launchctl bootstrap gui/${uid()} ${shellQuote(p.plist)}\n`;
-  const runtimeFile = path.join(p.home, ".bb", "bb-app-runtime.json");
   const script = `#!/bin/zsh
 set -u
 umask 077
 trap '/bin/rm -f "$0"' EXIT
 exec >> ${shellQuote(p.handoffLog)} 2>&1
+${runtimeShell(process.execPath, npx)}
+${launcherShell(p, await readPin())}
 /bin/sleep ${delaySeconds}
-if ! ${shellQuote(npx)} --yes bb-app@latest stop; then
+resolve_bb_app || exit $?
+if ! "\${bb_app[@]}" stop; then
   echo "bb-app stop failed; refusing to start a second instance" >&2
   exit 1
 fi
-${releaseGuardShell(runtimeFile)}
+${releaseGuardShell(p.runtimeFile)}
 deadline=$((SECONDS + ${HANDOFF_WAIT_SECONDS}))
 while bb_is_running && (( SECONDS < deadline )); do
   /bin/sleep 1
@@ -386,6 +401,8 @@ export default experimental_defineHostEntry({
     status: () => status(),
     enable: () => enable(),
     disable: () => disable(),
+    setPin: ({ pin }) => setPin(pin),
+    stageDaemon: () => stageDaemon(),
     handoff: ({ delaySeconds }) => scheduleHandoff(delaySeconds),
   },
 });

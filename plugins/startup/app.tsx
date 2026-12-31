@@ -15,13 +15,20 @@ type RestartPhase = "stopping" | "reconnecting";
 // The handoff script sleeps briefly, stops bb, and allows up to 30 seconds for the port to be
 // released; if the connection is still up after this, the handoff most likely failed.
 const RESTART_STOP_TIMEOUT_MS = 90_000;
-// `bb-app@latest start` may download an update before listening again.
+// An npx start (pin "latest" or a missing pinned install) may download bb before listening again.
 const RESTART_RECONNECT_TIMEOUT_MS = 5 * 60_000;
 const STATUS_RETRY_ATTEMPTS = 5;
 const STATUS_RETRY_DELAY_MS = 1_000;
 
 function statusLabel(status: StartupStatus): { label: string; detail: string } {
   if (!status.supported) return { label: "Unsupported", detail: "This host is not running macOS." };
+  if (status.daemon.installed) {
+    if (!status.runtimeManaged) return { label: "Attention needed", detail: "A LaunchDaemon is installed, but this bb process is not managed by it." };
+    if (status.keychain.credentialPresent && status.keychain.accessible !== true) {
+      return { label: "Attention needed", detail: "bb runs as a LaunchDaemon but cannot read the Claude credential; the login keychain is locked until someone logs in." };
+    }
+    return { label: "Healthy", detail: "bb runs as a LaunchDaemon and starts after boot without a desktop login." };
+  }
   if (!status.enabled) return { label: "Disabled", detail: "bb will not be started at the next login." };
   if (!status.loaded) return { label: "Attention needed", detail: "The LaunchAgent exists but is not loaded." };
   if (!status.runtimeManaged) return { label: "Attention needed", detail: "Startup is installed, but this bb process is not managed by launchd." };
@@ -216,6 +223,20 @@ function StartupSettings() {
             value={status.tailscale.configured ? "Configured for port 38886" : status.tailscale.available ? "Not configured" : "CLI unavailable"}
             detail={!status.tailscale.configured ? status.tailscale.detail : null}
           />
+          <StateRow
+            label="bb version"
+            value={status.bbVersion.fallback
+              ? `Pin ${status.bbVersion.pin}: falling back to npx`
+              : status.bbVersion.pin === "latest"
+                ? "bb-app@latest via npx"
+                : `Pin ${status.bbVersion.pin}: ${status.bbVersion.version ?? "unknown"}`}
+            detail={status.bbVersion.fallback ?? "Change with `bb startup pin <installed|latest|version>`."}
+          />
+          <StateRow
+            label="LaunchDaemon"
+            value={status.daemon.installed ? (status.daemon.loaded ? "Installed and loaded" : "Installed; not loaded") : status.daemon.stagedPlistPath ? "Staged; not installed" : "Not installed"}
+            detail={status.daemon.installed ? status.daemon.plistPath : "Run `bb startup daemon` to stage it and print the sudo commands."}
+          />
           <StateRow label="Managed command" value={status.command ?? "Unavailable"} />
           {status.detail ? <StateRow label="Detail" value={status.detail} /> : null}
         </div>
@@ -259,7 +280,7 @@ function StartupSettings() {
         </div>
       ) : null}
 
-      {status?.enabled && restartWarning === null ? (
+      {status?.enabled && !status.daemon.installed && restartWarning === null ? (
         <button
           type="button"
           disabled={locked}
@@ -272,13 +293,13 @@ function StartupSettings() {
             : busy === "handoff"
               ? "Checking running threads…"
               : status.runtimeManaged
-                ? "Restart and update BB"
+                ? status.bbVersion.pin === "latest" ? "Restart and update BB" : "Restart BB"
                 : "Restart under launchd"}
         </button>
       ) : null}
 
       <p className="text-xs text-muted-foreground">
-        Status updates every five seconds while this page is open. FileVault must be unlocked and this macOS user must log in before startup can run.
+        Status updates every five seconds while this page is open. FileVault must be unlocked and this macOS user must log in before the LaunchAgent can run; the optional LaunchDaemon needs only the FileVault unlock.
       </p>
     </div>
   );

@@ -22,8 +22,17 @@ handoff. If any turns are running, it lists them and requires an explicit
 - `bb startup handoff` schedules the managed restart after a staged enable.
 - `bb startup disable` schedules launchd unload and removes only files carrying
   the plugin's ownership marker.
+- `bb startup pin [installed|latest|<version>]` shows or sets the bb version a
+  managed start runs. The default, `installed`, runs the in-app-installed
+  bb-app from `~/.bb/app-versions` with Node and falls back to npx only if it is
+  missing. Setting it does not restart bb.
+- `bb startup daemon` stages a LaunchDaemon so bb starts after boot without a
+  desktop login, and prints sudo commands for a human. Never run those sudo
+  commands yourself; relay them and the risks (locked login keychain, no
+  desktop browser or automation, FileVault cold boots still need the password).
 
-Startup is deliberately login-time rather than pre-login: provider credentials
-stored in the macOS login keychain are available after login. The managed
-command is always `bb-app@latest`. Report that a FileVault reboot still needs a
-disk unlock and a macOS login before this user LaunchAgent can run.
+The LaunchAgent is login-time: provider credentials stored in the macOS login
+keychain are available after login. Report that a FileVault reboot still needs a
+disk unlock and a macOS login before the LaunchAgent can run; the optional
+LaunchDaemon needs only the disk unlock but cannot read the locked login
+keychain. The README has the `sudo fdesetup authrestart` test procedure.

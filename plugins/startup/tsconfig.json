@@ -13,12 +13,15 @@
       "node"
     ],
     "noEmit": true,
-    "skipLibCheck": false
+    "skipLibCheck": false,
+    "allowImportingTsExtensions": true
   },
   "include": [
     "server.ts",
     "app.tsx",
     "host.ts",
-    "contract.ts"
+    "contract.ts",
+    "launch.ts",
+    "launch.test.ts"
   ]
 }
