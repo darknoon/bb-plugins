@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as RKeyboardEvent, type PointerEvent as RPointerEvent, type ReactNode } from "react";
-import { ThreadTitle, definePluginApp, useBbNavigate, useComposer, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as RKeyboardEvent, type MouseEvent as RMouseEvent, type PointerEvent as RPointerEvent, type ReactNode } from "react";
+import { ThreadTitle, definePluginApp, experimental_copyToClipboard as copyToClipboard, useBbNavigate, useComposer, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { State, Suggestion, contract } from "./server";
 import type { ViewNode } from "./model";
 import "./disk-usage.css";
@@ -50,6 +50,7 @@ const ICONS = {
   right: "m9 18 6-6-6-6",
   check: "M20 6 9 17l-5-5",
   close: "M18 6 6 18M6 6l12 12",
+  copy: "M9 8h11v13H9zM15 8V3H4v13h5",
   trash: "M4 6.5h16M18 6.5 17 20H7L6 6.5M9 6.5V4h6v2.5",
   desktop: "M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8 20h8M12 16v4",
   laptop: "M6 5h12a1 1 0 0 1 1 1v9H5V6a1 1 0 0 1 1-1zM2.5 19h19",
@@ -59,6 +60,35 @@ function Icon({ name }: { name: keyof typeof ICONS }) {
     <svg className="du-icon" viewBox="0 0 24 24" aria-hidden="true">
       <path d={ICONS[name]} />
     </svg>
+  );
+}
+
+async function copyText(text: string) {
+  if (!(await copyToClipboard({ text }))) throw Error("The browser blocked copying");
+}
+/** Copies a full path; the icon turns into a check for a moment. */
+function CopyPath({ path, className }: { path: string; className: string }) {
+  const [state, setState] = useState<"idle" | "done" | "failed">("idle");
+  useEffect(() => setState("idle"), [path]);
+  useEffect(() => {
+    if (state === "idle") return;
+    const t = setTimeout(() => setState("idle"), 1500);
+    return () => clearTimeout(t);
+  }, [state]);
+  return (
+    <button
+      className={className}
+      aria-label={state === "done" ? "Path copied" : state === "failed" ? "Copy failed" : `Copy path ${path}`}
+      title={state === "failed" ? "The browser blocked copying" : `Copy path\n${path}`}
+      onClick={() =>
+        copyText(path).then(
+          () => setState("done"),
+          () => setState("failed"),
+        )
+      }
+    >
+      <Icon name={state === "done" ? "check" : state === "failed" ? "close" : "copy"} />
+    </button>
   );
 }
 
@@ -141,6 +171,7 @@ function Sunburst({
   onHot,
   onOpen,
   onUp,
+  onMenu,
 }: {
   view: ViewNode;
   cam: Cam;
@@ -149,6 +180,7 @@ function Sunburst({
   onHot: (p: string | null) => void;
   onOpen: (a: Arc) => void;
   onUp: (() => void) | null;
+  onMenu: OpenMenu;
 }) {
   const arcs = useMemo(() => layout(view), [view]);
   const byPath = useMemo(() => new Map(arcs.map((a) => [a.node.path, a])), [arcs]);
@@ -157,6 +189,7 @@ function Sunburst({
     r0 = 88,
     w = (c - r0 - 4) / RINGS;
   const wrap = useRef<HTMLDivElement>(null);
+  const touch = useRef(false);
   const [press, setPress] = useState<{ x: number; y: number; path: string | null; center: boolean } | null>(null);
 
   const hit = (x: number, y: number) => {
@@ -168,7 +201,8 @@ function Sunburst({
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
   const down = (e: RPointerEvent) => {
-    if (e.button !== 0) return;
+    touch.current = e.pointerType !== "mouse";
+    if (e.button !== 0 || e.ctrlKey) return; // right-click, or Control-click on a Mac
     try {
       (e.currentTarget as Element).setPointerCapture(e.pointerId);
     } catch {}
@@ -210,6 +244,12 @@ function Sunburst({
         onPointerUp={upEv}
         onPointerCancel={() => (setPress(null), onHot(null))}
         onPointerLeave={(e) => e.pointerType === "mouse" && !press && onHot(null)}
+        onContextMenu={(e) => {
+          const a = byPath.get(hit(e.clientX, e.clientY).path ?? "");
+          // A long press on a touch screen already shows the slice's name.
+          if (touch.current) e.preventDefault();
+          else if (a) onMenu(e, a.node);
+        }}
       >
         <defs>
           <pattern id="du-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -500,8 +540,63 @@ function Status({ s, rpc, act }: { s: State; rpc: Client; act: Act }) {
   );
 }
 
+// ---- right-click menu for a slice or a row ---------------------------------
+type OpenMenu = (e: RMouseEvent, n: ViewNode) => void;
+type MenuAt = { n: ViewNode; x: number; y: number };
+const isReal = (n: ViewNode) => n.kind === "dir" || n.kind === "file";
+function ItemMenu({ at, inSet, close, copy, toggle }: { at: MenuAt; inSet: Suggestion | undefined; close: () => void; copy: () => void; toggle: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: at.x, top: at.y });
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const box = el.parentElement!;
+    // Stay inside the visible part of the panel.
+    setPos({
+      left: Math.max(8, Math.min(at.x, box.clientWidth - el.offsetWidth - 8)),
+      top: Math.max(box.scrollTop + 8, Math.min(at.y, box.scrollTop + box.clientHeight - el.offsetHeight - 8)),
+    });
+    el.focus({ preventScroll: true }); // arrow keys work; no item looks picked yet
+  }, [at]);
+  useEffect(() => {
+    const away = (e: Event) => ref.current?.contains(e.target as Node) || close();
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("wheel", away, { passive: true });
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("wheel", away);
+      window.removeEventListener("blur", close);
+    };
+  }, [close]);
+  const keys = (e: RKeyboardEvent) => {
+    if (e.key === "Escape" || e.key === "Tab") close();
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const all = Array.from(ref.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+    const i = all.indexOf(document.activeElement as HTMLButtonElement);
+    all[(i + (e.key === "ArrowDown" ? 1 : i < 0 ? 0 : -1) + all.length) % all.length]?.focus();
+  };
+  const run = (f: () => void) => () => (close(), f());
+  return (
+    <div className="du-menu du-ctx" role="menu" tabIndex={-1} aria-label={nm(at.n)} ref={ref} style={pos} onKeyDown={keys} onContextMenu={(e) => e.preventDefault()}>
+      <p className="du-ctx-head">
+        <span>{nm(at.n)}</span>
+        <span>{fmt(at.n.size)}</span>
+      </p>
+      <button className="du-mi" role="menuitem" onClick={run(copy)}>
+        <Icon name="copy" />
+        Copy path
+      </button>
+      <button className="du-mi" role="menuitem" disabled={inSet?.status === "removing" || inSet?.status === "queued"} onClick={run(toggle)}>
+        <Icon name="trash" />
+        {inSet ? "Remove from delete set" : "Add to delete set"}
+      </button>
+    </div>
+  );
+}
+
 // ---- list of the focused folder ------------------------------------------
-function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
+function Row({ n, s, max, hot, setHot, open, act, rpc, inSet, toggle, onMenu }: {
   n: ViewNode;
   s: State;
   max: number;
@@ -511,14 +606,19 @@ function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
   act: Act;
   rpc: Client;
   inSet: Suggestion | undefined;
+  toggle: (n: ViewNode) => void;
+  onMenu: OpenMenu;
 }) {
-  const real = n.kind === "dir" || n.kind === "file";
+  const touch = useRef(false);
+  const real = isReal(n);
   const canDive = n.kind === "dir" && n.hasChildren;
   return (
     <li
       className={`du-row du-k-${n.kind}${hot ? " hot" : ""}${inSet ? " inset" : ""}`}
       onPointerEnter={(e) => e.pointerType === "mouse" && setHot(n.path)}
       onPointerLeave={(e) => e.pointerType === "mouse" && setHot(null)}
+      onPointerDown={(e) => (touch.current = e.pointerType !== "mouse")}
+      onContextMenu={(e) => real && !touch.current && onMenu(e, n)}
     >
       <button className="link du-name" disabled={!canDive} onClick={() => open(n)} title={real ? n.path : n.name}>
         <span className="du-nametext">{nm(n)}</span>
@@ -540,16 +640,19 @@ function Row({ n, s, max, hot, setHot, open, act, rpc, inSet }: {
       ) : (
         <>
           {real ? (
+            <span className="du-acts">
+            <CopyPath path={n.path} className="du-iconbtn du-act du-copy" />
             <button
-              className={`du-mark${inSet ? " on" : ""}`}
+              className={`du-iconbtn du-act du-mark${inSet ? " on" : ""}`}
               aria-pressed={!!inSet}
               aria-label={inSet ? `Remove ${n.name} from delete set` : `Add ${n.name} to delete set`}
               title={inSet ? "Remove from delete set" : "Add to delete set"}
               disabled={inSet?.status === "removing" || inSet?.status === "queued"}
-              onClick={() => act(() => (inSet ? rpc.call("dismiss", { id: inSet.id }) : rpc.call("add", { path: n.path })))}
+              onClick={() => toggle(n)}
             >
               <Icon name="trash" />
             </button>
+            </span>
           ) : (
             <span />
           )}
@@ -894,6 +997,10 @@ function DiskUsage() {
 
   /** Show a place, on this machine or another one. */
   const [moving, setMoving] = useState(false);
+  const page = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<MenuAt | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  useEffect(closeMenu, [view, closeMenu]);
   const pick = async (id: string, root: string) => {
     if (id === host) return act(() => rpc.call("open", { root }));
     setMsg(null);
@@ -973,8 +1080,21 @@ function DiskUsage() {
       ? `${s.last.cancelled ? "Stopped early" : `Scanned ${ago(s.last.at)}`}${s.last.skipped > 0 ? `, ${s.last.skipped} folders not read` : ""}`
       : "";
   const deleting = !!s.job?.running;
+  const toggleSet = (n: ViewNode) => {
+    const x = setByPath.get(n.path);
+    act(() => (x ? rpc.call("dismiss", { id: x.id }) : rpc.call("add", { path: n.path })));
+  };
+  const openMenu: OpenMenu = (e, n) => {
+    if (!isReal(n)) return;
+    e.preventDefault();
+    const box = page.current!;
+    const r = box.getBoundingClientRect();
+    setMenu({ n, x: e.clientX - r.left + box.scrollLeft, y: e.clientY - r.top + box.scrollTop });
+  };
+  // The slice and row the menu is about stay lit while it is open.
+  const lit = menu?.n.path ?? hot;
   return (
-    <div className="du">
+    <div className="du" ref={page}>
       <header className="du-head">
         <ScopeMenu s={s} rpc={rpc} here={view?.path ?? null} pick={pick} />
         {view && s.root && (
@@ -1024,11 +1144,13 @@ function DiskUsage() {
                     </button>
                   </span>
                 ))}
+                <CopyPath path={view.path} className="du-iconbtn" />
               </nav>
             ) : (
               <p className="du-muted">
                 {fmt(view.size)}
                 {disk ? ` used · ${fmt(disk.free)} free` : ""}
+                <CopyPath path={view.path} className="du-iconbtn" />
               </p>
             )}
             {view.threadId && (
@@ -1039,7 +1161,7 @@ function DiskUsage() {
           </div>
           <div className={`du-main${stale ? " stale" : ""}`}>
           <div className="du-chart">
-            <Sunburst view={view} cam={cam} hot={hot} marked={marked} onHot={setHot} onOpen={(a) => open(a.node)} onUp={onUp} />
+            <Sunburst view={view} cam={cam} hot={lit} marked={marked} onHot={setHot} onOpen={(a) => open(a.node)} onUp={onUp} onMenu={openMenu} />
           </div>
           <section className="du-side">
             <div className="du-tabs" role="tablist">
@@ -1055,7 +1177,7 @@ function DiskUsage() {
               <>
                 <ul className="du-list">
                   {kids.map((n) => (
-                    <Row key={n.path} n={n} s={s} max={max} hot={hot === n.path} setHot={setHot} open={open} act={act} rpc={rpc} inSet={setByPath.get(n.path)} />
+                    <Row key={n.path} n={n} s={s} max={max} hot={lit === n.path} setHot={setHot} open={open} act={act} rpc={rpc} inSet={setByPath.get(n.path)} toggle={toggleSet} onMenu={openMenu} />
                   ))}
                 </ul>
                 {s.allowed.length > 0 && (
@@ -1073,6 +1195,20 @@ function DiskUsage() {
           </section>
           </div>
         </>
+      )}
+      {menu && (
+        <ItemMenu
+          at={menu}
+          inSet={setByPath.get(menu.n.path)}
+          close={closeMenu}
+          copy={() =>
+            copyText(menu.n.path).then(
+              () => setMsg({ text: "Path copied" }),
+              (e) => setMsg({ text: String((e as Error).message ?? e), err: true }),
+            )
+          }
+          toggle={() => toggleSet(menu.n)}
+        />
       )}
       <div className="du-dock">
         {msg && (

@@ -164,7 +164,15 @@
   min-height: 32px;
   margin-bottom: 12px;
 }
+.du-sub > p {
+  display: flex;
+  align-items: center;
+}
+.du-sub .du-iconbtn {
+  margin-left: 4px;
+}
 .du-crumbs {
+  align-items: center;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -263,6 +271,29 @@
 }
 .du-mi-note.du-err {
   color: var(--destructive);
+}
+
+/* right-click menu */
+.du > .du-ctx {
+  outline: none;
+  width: 232px;
+  margin: 0;
+}
+.du-ctx-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.du-ctx-head span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.du-ctx .du-icon {
+  color: var(--muted-foreground);
 }
 
 /* status */
@@ -467,7 +498,7 @@
 }
 .du-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 32px auto 16px;
+  grid-template-columns: minmax(0, 1fr) auto auto 16px;
   align-items: center;
   gap: 8px;
   min-height: 44px;
@@ -519,27 +550,24 @@
   place-items: center;
   color: var(--muted-foreground);
 }
-.du .du-mark {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  color: var(--muted-foreground);
-}
-.du .du-mark:hover {
-  color: var(--foreground);
+.du-acts {
+  display: flex;
 }
 .du .du-mark.on {
   color: var(--destructive);
 }
-/* With a mouse, the delete-set toggle appears on the hovered row only. */
+/* With a mouse, row actions take up space only on the hovered or focused row. */
 @media (hover: hover) {
-  .du .du-mark:not(.on) {
+  .du .du-row:not(.hot, :focus-within) .du-act:not(.on) {
+    width: 0;
     opacity: 0;
+    overflow: hidden;
   }
-  .du .du-row.hot .du-mark,
-  .du .du-mark:focus-visible {
-    opacity: 1;
+}
+/* On touch there is room for one action; the path line copies folders. */
+@media (hover: none) {
+  .du .du-copy {
+    display: none;
   }
 }
 .du-skip {
